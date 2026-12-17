@@ -1,0 +1,16 @@
+name: opmelt
+services:
+  db:
+    image: mariadb:11.4
+    environment: { MARIADB_ROOT_PASSWORD: local, MARIADB_DATABASE: drupal }
+    command: --innodb-buffer-pool-size=1G --max-allowed-packet=64M
+    volumes: [ "bd:/var/lib/mysql" ]
+  taller:
+    build: ./docker
+    command: sleep infinity
+    cap_add: [ SYS_PTRACE ]
+    security_opt: [ "seccomp=unconfined" ]
+    depends_on: [ db ]
+    volumes: [ "sitio:/sitio", "obra:/obra", ".:/trabajo" ]
+    ports: [ "127.0.0.1:8601:8601", "127.0.0.1:8602:8602", "127.0.0.1:8603:8603", "127.0.0.1:8604:8604" ]
+volumes: { bd: {}, sitio: {}, obra: {} }

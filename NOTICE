@@ -1,0 +1,15 @@
+The original code of this project is released under the MIT License (see LICENSE).
+
+Some routines in recomp/rt.c (function calls, returns, argument passing, array
+and property access) and parts of ext/nativo.c follow the behaviour and
+structure of the Zend Engine, mainly Zend/zend_vm_def.h and Zend/zend_execute.c.
+Those portions remain subject to the Zend Engine License 2.00 and the PHP
+License 3.01, included in the licenses/ directory.
+
+This product includes PHP software, freely available from
+<http://www.php.net/software/>.
+This product includes the Zend Engine, freely available at http://www.zend.com
+
+This project is not affiliated with or endorsed by the PHP Group, Zend
+Technologies, the Drupal Association or the WordPress Foundation. Drupal and
+WordPress are downloaded at install time and are not part of this repository.

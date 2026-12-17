@@ -1,0 +1,1 @@
+<?php header("Content-Type: text/plain"); echo json_encode(nativo_info(), JSON_PRETTY_PRINT); $s=opcache_get_status(false); echo json_encode([$s["opcache_statistics"]["num_cached_scripts"],$s["memory_usage"]]);

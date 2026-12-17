@@ -1,0 +1,6 @@
+[package]
+name = "recomp"
+version = "0.1.4"
+edition = "2021"
+[profile.release]
+debug = 1
