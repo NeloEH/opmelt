@@ -7,6 +7,7 @@
 #endif
 #include "php.h"
 #include "php_ini.h"
+#include "SAPI.h"
 #include "zend_extensions.h"
 #include "zend_vm.h"
 #include "zend_observer.h"
@@ -16,8 +17,10 @@
 #include <link.h>
 #include <sys/mman.h>
 #include <sys/file.h>
+#include <sys/resource.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <errno.h>
 #include "nativo.h"
 
 typedef struct { uint64_t enlazadas, sin_version, op_enlazados, op_sin; } nativo_marcador;
@@ -170,7 +173,52 @@ static bool ya_enlazado(const zend_op_array *oa) {
 	for (uint32_t i = 0; i < oa->last; i++) if (es_puerta(oa->opcodes[i].handler)) return true;
 	return false;
 }
+/* La memoria de opcache son decenas de MB en paginas de 4 KB: leerla agota la tabla de traduccion del procesador. Se pasa a paginas de 2 MB
+   segun se llena. MADV_COLLAPSE (Linux 6.1) no necesita cambiar la configuracion del sistema; si el nucleo no lo admite, todo sigue igual. */
+#ifndef MADV_COLLAPSE
+# define MADV_COLLAPSE 25
+#endif
+#define GRANDE (2ul << 20)
+static bool sin_grandes;
+static size_t compartida_en_grandes;
+static void agranda_compartida(const void *p) {
+	static uintptr_t ini, fin, hecho;
+	if (sin_grandes || (hecho && (uintptr_t) p < hecho && (uintptr_t) p >= ini)) return;
+	if (!hecho || (uintptr_t) p < ini || (uintptr_t) p >= fin) {
+		FILE *f = fopen("/proc/self/maps", "r"); char l[512]; ini = fin = 0; if (!f) { sin_grandes = true; return; }
+		while (fgets(l, sizeof l, f)) { unsigned long a, b; char per[5]; if (sscanf(l, "%lx-%lx %4s", &a, &b, per) == 3 && (uintptr_t) p >= a && (uintptr_t) p < b) { if (per[3] == 's') { ini = (a + GRANDE - 1) & ~(GRANDE - 1); fin = b & ~(GRANDE - 1); } break; } }
+		fclose(f); hecho = ini; if (fin <= ini) { sin_grandes = true; return; }
+	}
+	/* Solo bloques ya llenos, y pocos por llamada: se hace con el bloqueo de opcache tomado. */
+	static int fallos;
+	for (int i = 0; i < 4 && hecho < fin && hecho + GRANDE <= (uintptr_t) p; i++) {
+		if (!madvise((void *) hecho, GRANDE, MADV_COLLAPSE)) compartida_en_grandes += GRANDE;
+		else if ((errno == ENOMEM || errno == EAGAIN || errno == EBUSY) && ++fallos < 32) return; /* falta de memoria pasajera: se reintenta en la siguiente */
+		hecho += GRANDE; /* hecha; o vacia o nucleo antiguo, y se queda en paginas de 4 KB */
+	}
+}
+/* Las paginas grandes exigen una direccion multiplo de 2 MB, y opcache acepta la que le den entre 1 y 2 GB. Mientras arranca se ocupa todo ese tramo salvo un hueco alineado, para que caiga ahi. */
+#ifndef MAP_FIXED_NOREPLACE
+# define MAP_FIXED_NOREPLACE 0x100000
+#endif
+static struct { char *p; size_t n; } tapon[2];
+static void destapa(void) { for (int i = 0; i < 2; i++) if (tapon[i].p) { munmap(tapon[i].p, tapon[i].n); tapon[i].p = NULL; } }
+static void tapa(void) {
+	const uintptr_t ini = 0x40000000ul, hueco = 0x44000000ul, fin = 0x80000000ul; /* el nucleo empieza a buscar hasta 32 MB despues de «ini» */
+	zend_long mb = 128; if (cfg_get_long("opcache.memory_consumption", &mb) == FAILURE) mb = 128; /* opcache aun no ha registrado sus opciones */
+	size_t n = mb >= 8 && mb < 4096 ? (size_t) mb << 20 : 0;
+	struct rlimit l; if (getrlimit(RLIMIT_AS, &l) || l.rlim_cur != RLIM_INFINITY) return; /* el tramo cuenta como memoria virtual: con limite no se arriesga */
+	if (sin_grandes || !n || n % GRANDE || hueco + n + GRANDE >= fin) return;
+	const uintptr_t a[2] = { ini, hueco + n + GRANDE }, b[2] = { hueco, fin };
+	for (int i = 0; i < 2; i++) {
+		void *q = mmap((void *) a[i], b[i] - a[i], PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+		if (q == MAP_FAILED) { destapa(); return; }
+		tapon[i].p = q; tapon[i].n = b[i] - a[i];
+		if (q != (void *) a[i]) { destapa(); return; }
+	}
+}
 static size_t nativo_persiste(zend_op_array *oa, void *mem) {
+	if (oa->opcodes) agranda_compartida(oa->opcodes);
 	if (!oa->opcodes || !oa->last || (fd_volcado < 0 && !lib)) return 0;
 	if (ya_enlazado(oa)) return 0;
 	huella h = calcula(oa);
@@ -192,11 +240,10 @@ static size_t nativo_persiste(zend_op_array *oa, void *mem) {
 static const char *incompatible(void) {
 	const char *j = zend_ini_string("opcache.jit", sizeof("opcache.jit") - 1, 0), *c = zend_ini_string("opcache.file_cache", sizeof("opcache.file_cache") - 1, 0);
 	if (c && *c) return "opcache.file_cache";
-	if (j && *j && strcasecmp(j, "disable") && strcasecmp(j, "off") && strcmp(j, "0") && zend_ini_long("opcache.jit_buffer_size", sizeof("opcache.jit_buffer_size") - 1, 0)) return "opcache.jit";
+	if (j && *j && strcasecmp(j, "disable") && /* «off» no basta: un programa podria encenderlo despues */ zend_ini_long("opcache.jit_buffer_size", sizeof("opcache.jit_buffer_size") - 1, 0)) return "opcache.jit";
 	return NULL;
 }
 /* Pasa el codigo a paginas de 2 MB: con decenas de MB, las de 4 KB agotan la tabla de traduccion del procesador. */
-#define GRANDE (2ul << 20)
 static size_t en_grandes;
 static int a_grandes(struct dl_phdr_info *i, size_t n, void *d) {
 	if (i->dlpi_addr != (ElfW(Addr)) d) return 0;
@@ -208,12 +255,17 @@ static int a_grandes(struct dl_phdr_info *i, size_t n, void *d) {
 		char *m = mmap(NULL, b - a + GRANDE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 		if (m == MAP_FAILED) return 1;
 		char *c = (char *) (((uintptr_t) m + GRANDE - 1) & ~(GRANDE - 1));
-		madvise(c, b - a, MADV_HUGEPAGE); memcpy(c, (void *) a, b - a);
-		if (mprotect(c, b - a, PROT_READ | PROT_EXEC) || mremap(c, b - a, b - a, MREMAP_MAYMOVE | MREMAP_FIXED, (void *) a) == MAP_FAILED) return 1;
+		if (c > m) munmap(m, c - m);
+		if (c < m + GRANDE) munmap(c + (b - a), m + GRANDE - c);
+		if (madvise(c, b - a, MADV_HUGEPAGE)) { munmap(c, b - a); return 1; }
+		memcpy(c, (void *) a, b - a);
+		if (mprotect(c, b - a, PROT_READ | PROT_EXEC) || mremap(c, b - a, b - a, MREMAP_MAYMOVE | MREMAP_FIXED, (void *) a) == MAP_FAILED) { munmap(c, b - a); return 1; }
 		en_grandes += b - a;
 	}
 	return 1;
 }
+/* El primer objeto de la lista es el propio ejecutable de PHP. Se hace antes de crear los procesos hijos, que lo comparten. */
+static int primero_a_grandes(struct dl_phdr_info *i, size_t n, void *d) { a_grandes(i, n, (void *) i->dlpi_addr); return 1; }
 static void carga(const char *ruta) {
 	const char *no = incompatible();
 	if (no) { motivo = no; return; }
@@ -229,8 +281,7 @@ static void carga(const char *ruta) {
 		l->man[i] = (void *) zend_get_opcode_handler_func(&o);
 	}
 	void **lim = dlsym(d, "nativo_limites"); puertas_ini = lim[0]; puertas_fin = lim[1];
-	const char *pg = getenv("NATIVO_PAGINAS");
-	if (!pg || strcmp(pg, "4k")) { struct link_map *lm; if (!dlinfo(d, RTLD_DI_LINKMAP, &lm)) dl_iterate_phdr(a_grandes, (void *) lm->l_addr); }
+	if (!sin_grandes) { struct link_map *lm; if (!dlinfo(d, RTLD_DI_LINKMAP, &lm)) dl_iterate_phdr(a_grandes, (void *) lm->l_addr); }
 	lib = l;
 }
 
@@ -241,6 +292,7 @@ PHP_FUNCTION(nativo_info) {
 	if (motivo) add_assoc_string(return_value, "apagado_por", motivo);
 	add_assoc_long(return_value, "funciones_en_biblioteca", lib ? lib->n_fn : 0);
 	add_assoc_long(return_value, "bytes_en_paginas_grandes", en_grandes);
+	add_assoc_long(return_value, "bytes_compartidos_en_paginas_grandes", compartida_en_grandes);
 	add_assoc_long(return_value, "enlazadas", marcador->enlazadas);
 	add_assoc_long(return_value, "sin_version", marcador->sin_version);
 	add_assoc_long(return_value, "instrucciones_enlazadas", marcador->op_enlazados);
@@ -267,6 +319,13 @@ PHP_FUNCTION(nativo_vuelca) {
 	ZEND_PARSE_PARAMETERS_NONE(); void (*f)(void) = lib ? (void (*)(void)) dlsym(RTLD_DEFAULT, "nativo_vuelca_perfil") : NULL;
 	if (f) f(); RETURN_BOOL(f != NULL);
 }
+/* Solo para afinar: direccion de cada manejador del interprete, para saber en que instrucciones se va el tiempo.
+   La tabla de Zend no dice cuantos tiene: el limite lo pone quien arranca el servidor en NATIVO_MANEJADORES; sin esa variable no devuelve nada. */
+PHP_FUNCTION(nativo_direcciones) {
+	zend_long n; ZEND_PARSE_PARAMETERS_START(1, 1) Z_PARAM_LONG(n) ZEND_PARSE_PARAMETERS_END(); array_init(return_value);
+	const char *lim = getenv("NATIVO_MANEJADORES"); zend_long m = lim ? atol(lim) : 0;
+	for (zend_long i = 0; i < n && i < m; i++) { zend_op o; memset(&o, 0, sizeof o); o.handler = (const void *)(uintptr_t) i; zend_deserialize_opcode_handler(&o); add_index_long(return_value, i, (zend_long)(uintptr_t) o.handler); }
+}
 PHP_FUNCTION(nativo_es_nativa) {
 	zend_fcall_info fci; zend_fcall_info_cache fcc;
 	ZEND_PARSE_PARAMETERS_START(1, 1) Z_PARAM_FUNC(fci, fcc) ZEND_PARSE_PARAMETERS_END();
@@ -274,15 +333,20 @@ PHP_FUNCTION(nativo_es_nativa) {
 }
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(ai_info, 0, 0, IS_ARRAY, 0) ZEND_END_ARG_INFO()
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(ai_es, 0, 1, _IS_BOOL, 0) ZEND_ARG_TYPE_INFO(0, f, IS_CALLABLE, 0) ZEND_END_ARG_INFO()
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(ai_dir, 0, 1, IS_ARRAY, 0) ZEND_ARG_TYPE_INFO(0, n, IS_LONG, 0) ZEND_END_ARG_INFO()
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(ai_txt, 0, 0, IS_STRING, 0) ZEND_END_ARG_INFO()
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(ai_bool, 0, 0, _IS_BOOL, 0) ZEND_END_ARG_INFO()
-static const zend_function_entry funciones[] = { PHP_FE(nativo_info, ai_info) PHP_FE(nativo_perfil, ai_info) PHP_FE(nativo_vuelca, ai_bool) PHP_FE(nativo_cuenta, ai_txt) PHP_FE(nativo_es_nativa, ai_es) PHP_FE_END };
+static const zend_function_entry funciones[] = { PHP_FE(nativo_info, ai_info) PHP_FE(nativo_perfil, ai_info) PHP_FE(nativo_direcciones, ai_dir) PHP_FE(nativo_vuelca, ai_bool) PHP_FE(nativo_cuenta, ai_txt) PHP_FE(nativo_es_nativa, ai_es) PHP_FE_END };
 
+/* Con las paginas grandes prohibidas en el sistema, copiar el codigo solo gastaria memoria. */
+static bool prohibidas(void) { char b[64] = ""; int f = open("/sys/kernel/mm/transparent_hugepage/enabled", O_RDONLY | O_CLOEXEC); if (f < 0) return true; ssize_t n = read(f, b, sizeof b - 1); close(f); return n <= 0 || strstr(b, "[never]"); }
 static PHP_MINIT_FUNCTION(nativo) {
 	marcador = mmap(NULL, sizeof *marcador, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	if (marcador == MAP_FAILED) return FAILURE;
 	ini_graba = getenv("NATIVO_GRABA"); ini_lib = getenv("NATIVO_LIB"); ini_falta = getenv("NATIVO_FALTA");
-	if (ini_graba && *ini_graba) fd_volcado = open(ini_graba, O_WRONLY | O_CREAT | O_APPEND, 0666);
-	if (ini_falta && *ini_falta) fd_falta = open(ini_falta, O_WRONLY | O_CREAT | O_APPEND, 0666);
+	const char *pg = getenv("NATIVO_PAGINAS"); sin_grandes = (pg && !strcmp(pg, "4k")) || prohibidas();
+	if (ini_graba && *ini_graba) fd_volcado = open(ini_graba, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0666);
+	if (ini_falta && *ini_falta) fd_falta = open(ini_falta, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0666);
 	return SUCCESS;
 }
 static PHP_MINFO_FUNCTION(nativo) {
@@ -294,10 +358,12 @@ static PHP_MINFO_FUNCTION(nativo) {
 static zend_module_entry nativo_module_entry = { STANDARD_MODULE_HEADER, "nativo", funciones, PHP_MINIT(nativo), NULL, NULL, NULL, PHP_MINFO(nativo), "0.1", STANDARD_MODULE_PROPERTIES };
 
 static int arranca(zend_extension *e) { return zend_startup_module(&nativo_module_entry); }
+/* opcache reserva su memoria despues de nuestro ultimo aviso del arranque: el tramo se libera con la primera peticion de cada proceso. */
+static void activa(void) { destapa(); }
 /* Con el nucleo ya en marcha: aqui existen las tablas de manejadores y aun no hay procesos hijos. */
 static zend_result (*post_previo)(void);
-static zend_result post(void) { if (post_previo && post_previo() == FAILURE) return FAILURE; if (ini_lib && *ini_lib) carga(ini_lib); return SUCCESS; }
-static int arranca2(zend_extension *e) { int r = arranca(e); post_previo = zend_post_startup_cb; zend_post_startup_cb = post; return r; }
+static zend_result post(void) { if (!sin_grandes && strcmp(sapi_module.name, "cli")) dl_iterate_phdr(primero_a_grandes, NULL); if (post_previo && post_previo() == FAILURE) return FAILURE; if (ini_lib && *ini_lib) carga(ini_lib); return SUCCESS; }
+static int arranca2(zend_extension *e) { int r = arranca(e); post_previo = zend_post_startup_cb; zend_post_startup_cb = post; tapa(); return r; }
 
-ZEND_DLEXPORT zend_extension zend_extension_entry = { .name = "nativo", .version = "0.1", .author = "", .URL = "", .copyright = "", .startup = arranca2, .op_array_persist = nativo_persiste, .resource_number = -1 };
+ZEND_DLEXPORT zend_extension zend_extension_entry = { .name = "nativo", .version = "0.1", .author = "", .URL = "", .copyright = "", .startup = arranca2, .activate = activa, .op_array_persist = nativo_persiste, .resource_number = -1 };
 ZEND_DLEXPORT zend_extension_version_info extension_version_info = { ZEND_EXTENSION_API_NO, ZEND_EXTENSION_BUILD_ID };

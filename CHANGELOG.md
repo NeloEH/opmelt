@@ -1,5 +1,16 @@
 # Cambios
 
+## 0.2.0 — 17-12-2026
+- Primera configuración que gasta menos procesador que PHP en páginas reales: 0,93 y 0,95 en dos mediciones (control PHP contra PHP: 0,99 y 1,02). En páginas ajenas al ajuste, 0,93. La ganancia es del motor ajustado y de las páginas de memoria de 2 MB, no del código nativo.
+- `docker/motor.sh`: compila PHP 8.5.13 ajustado con el uso real de los sitios (PGO), sin código reubicable y optimizado en conjunto (LTO). Se usa con `MOTOR=<nombre> docker/sirve.sh nativo`.
+- Extensión: pasa a páginas de 2 MB la memoria compartida de OPcache y el código de PHP, sin cambiar la configuración del sistema. Funciona sin biblioteca nativa. Se apaga con `NATIVO_PAGINAS=4k`.
+- Extensión, corregido tras la revisión del código: archivos heredados en cada recarga de FPM, memoria no devuelta si falla el cambio de página, arranque sin memoria compartida y JIT en «off», que un programa podía encender después.
+- `recomp/genera-pgo.sh`: incrusta las rutinas de apoyo. Con 66 funciones el código nativo queda igual que PHP (0,995); con 282 sin incrustar gastaba un 7 % más.
+- Probado y descartado: unir funciones cortas con quien las llama. No ahorra en las páginas (1,065 frente a 1,058 en la simulación de la búsqueda de WordPress).
+- `pruebas/repite.py`: medición con reinicios, control e intervalo del 95 %. `pruebas/simula-varios.py` y `difiere.py`: comparación repetible en un procesador simulado. `pruebas/llamadas.php`: 132 casos de llamadas cortas.
+- `FINDINGS.md`: todas las mediciones, también lo que no funcionó.
+- Pruebas oficiales de PHP: 0 fallos nuevos con el motor ajustado, con código nativo y con los dos juntos.
+
 ## 0.1.4 — 17-12-2026
 - README: presentación y créditos actualizados.
 - Pruebas: los casos de la revisión del código pasan a `pruebas/revision.php`.
