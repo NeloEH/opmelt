@@ -35,6 +35,16 @@ extern OCULTO uint64_t PERF[];
 /* Camino lento: al ser una llamada "fria", gcc lo saca del codigo que se ejecuta de seguido. */
 COM __attribute__((cold, noinline)) void r_frio(const zend_op *o, uint32_t h);
 #define SI_SIGUE(i) if (UNEXPECTED(opline != B + (i))) return
+#define SI_SIGUE_C(k, i) if (UNEXPECTED(opline != B + (i))) { CUENTA[k]++; return; }
+/* Manejador de Zend llamado desde las rutinas de apoyo (rt.c). Con -DCONTAR (biblioteca --cuenta) se cuenta en nativo_cuenta_rt[0]; con -DPERFIL, en PERF. */
+#if defined(CONTAR)
+extern uint64_t nativo_cuenta_rt[];
+# define MAN_D(h) (nativo_cuenta_rt[0]++, MAN[h]())
+#elif defined(PERFIL)
+# define MAN_D(h) (__atomic_add_fetch(&PERF[h], 1, __ATOMIC_RELAXED), MAN[h]())
+#else
+# define MAN_D(h) MAN[h]()
+#endif
 #define SALTA_SI(i) if (opline == B + (i)) goto L##i
 /* Puerta: entra el interprete, corre la funcion nativa y sigue donde ella dejo el estado. Delante lleva su funcion y su entrada. */
 #define PUERTA(f, id, k) __asm__(".pushsection puertas,\"ax\",@progbits\n.balign 16\n.quad " #f " - .\n.quad " #k "\n.globl P" #id "_" #k "\n.hidden P" #id "_" #k "\nP" #id "_" #k ":\n\tmovl $" #k ", %edi\n\tcall " #f "\n\tjmp *(%r15)\n.popsection\n");
@@ -88,6 +98,11 @@ RT int r_ccl(zend_class_entry *ce, u c, u r);
 #define CADA2(M, o, c, tc) M(o, c, tc, s, const zval *) M(o, c, tc, l, zend_long) M(o, c, tc, v, u) M(o, c, tc, t, u)
 #define DECL(o, c, tc, k, tk) RT int r_dim_##o##c##k(tc a, tk b, u r);
 TODAS_DIM(DECL)
+/* r_adim_<clave><valor>: $a[clave] = valor con $a variable y la clave ya presente. Clave s texto, l entero, v variable, t temporal; valor k literal, c variable, t temporal. */
+#define TODAS_ADIM(M) ADIM2(M, k, const zval *) ADIM2(M, c, u) ADIM2(M, t, u)
+#define ADIM2(M, x, tx) M(s, const zval *, x, tx) M(l, zend_long, x, tx) M(v, u, x, tx) M(t, u, x, tx)
+#define DECLA(k, tk, v, tv) RT int r_adim_##k##v(u a, tk b, tv c);
+TODAS_ADIM(DECLA)
 #ifdef UNIDAD
 # include "rt.c"
 #endif

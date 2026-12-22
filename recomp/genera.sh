@@ -6,7 +6,7 @@ mkdir -p /obra/recomp /obra/cache && cp -r /trabajo/recomp/* /obra/recomp/ && cd
 ./target/release/recomp "$V" /usr/local/include/php/Zend/zend_vm_opcodes.h "$D" "$@"
 cp rt.h rt.c /obra/ext/nativo.h "$D"; cd "$D"
 I=$(php-config --includes)
-export I CF="-O2 -fPIC -w -Werror=implicit-function-declaration -fno-stack-protector -fno-plt -fno-gcse -falign-functions=16 -fno-align-jumps -fno-align-loops -fno-align-labels -fvisibility=hidden -fno-semantic-interposition -g0 ${NATIVO_CFLAGS}"
+export I CF="-O2 -fPIC -w -Werror=implicit-function-declaration -fno-stack-protector -fno-plt -fno-gcse -falign-functions=16 -fno-align-jumps -fno-align-loops -fno-align-labels -fvisibility=hidden -fno-semantic-interposition -g0 ${NATIVO_CFLAGS}$(for x in "$@"; do [ "$x" = --cuenta ] && echo " -DCONTAR"; done)"
 export SAL=$(cat rt.h <(echo "$CF") <(php -r 'echo PHP_VERSION;') | md5sum | cut -c1-12)
 cat > /tmp/cc1.sh <<'X'
 h=$(md5sum < $1 | cut -c1-32); o=/obra/cache/$SAL-$h.o

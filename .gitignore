@@ -5,3 +5,7 @@
 /LEEME.md
 ~$*
 *.docx
+/vps/MANIFIESTO
+/vps/resultados-*/
+/opmelt-vps-*.tar.gz
+__pycache__/

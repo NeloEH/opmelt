@@ -1,17 +1,18 @@
 #!/bin/bash
 # instala.sh : Drupal y WordPress de prueba con contenido, y la extension compilada. Solo hace lo que falte.
+# DRUPAL_V y WP_V fijan las versiones (por ejemplo 11.5.0 y 7.2, las medidas): con otras, las huellas de las funciones no coinciden con uso-68.txt.
 set -e
 install -m755 /trabajo/docker/php-cli.sh /usr/local/bin/n
 export COMPOSER_ALLOW_SUPERUSER=1 COMPOSER_MEMORY_LIMIT=-1
 until mariadb-admin --skip-ssl -hdb -uroot -plocal ping >/dev/null 2>&1; do sleep 2; done
 mariadb --skip-ssl -hdb -uroot -plocal -e "create database if not exists wp; create database if not exists drupal"
 cd /sitio
-[ -d drupal/vendor ] || composer create-project -n --no-progress drupal/recommended-project:^11 drupal 2>&1 | tail -3
+[ -d drupal/vendor ] || composer create-project -n --no-progress drupal/recommended-project:${DRUPAL_V:-^11} drupal 2>&1 | tail -3
 cd drupal; [ -x vendor/bin/drush ] || composer require -n --no-progress drush/drush 2>&1 | tail -2
 [ -f web/sites/default/settings.php ] || php -d memory_limit=1G vendor/drush/drush/drush.php si standard -y --db-url=mysql://root:local@db/drupal --site-name="Drupal de prueba" --account-name=admin --account-pass=admin 2>&1 | tail -3
 cd /sitio; curl -sfL -o /usr/local/bin/wp https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar; chmod +x /usr/local/bin/wp
 mkdir -p wp; cd wp; W="php -d memory_limit=1G /usr/local/bin/wp --allow-root"
-[ -f wp-load.php ] || $W core download 2>&1 | tail -1
+[ -f wp-load.php ] || $W core download ${WP_V:+--version=$WP_V} 2>&1 | tail -1
 [ -f wp-config.php ] || $W config create --dbname=wp --dbuser=root --dbpass=local --dbhost=db --skip-check
 $W core is-installed 2>/dev/null || $W core install --url=http://localhost:8603 --title="WordPress de prueba" --admin_user=admin --admin_password=admin --admin_email=admin@example.test --skip-email
 echo INSTALADO; $W core version; cd ../drupal; php vendor/drush/drush/drush.php st --field=drupal-version

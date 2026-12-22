@@ -1,0 +1,47 @@
+#!/usr/bin/env python3
+# variantes.py: lo comun a rota.py y contadores.py. Que es cada variante, como se reparte entre los tres servidores y como se comprueba.
+# Se importa despues de repite.py (usa su entorno, sus puertos y sus funciones).
+import json, os, subprocess, time
+import repite as rp
+E = rp.E; LIB = E.get('LIB', '/obra/sel68g.so'); LIB2 = E.get('LIB2', ''); CAL = E.get('CALIBRA') == '1'; EXTSO = '/obra/ext/modules/nativo.so'
+OPC = '-d opcache.jit=disable'; EXT = f'{OPC} -d zend_extension={EXTSO}'
+pag4k = lambda i: i['paginas'] in ('texto=4k opcache=normal', 'texto=4k opcache=alineada')   # paginas de 4 KB; «alineada»: opcache cayo por azar en una direccion multiplo de 2 MB (sin paginas de 2 MB)
+es_e = lambda i: i is not None and not i['funciones_en_biblioteca'] and not i['enlazadas'] and pag4k(i)
+# nombre: (opciones de PHP, variables, comprobacion de nativo_info() en ese servidor)
+DEF = {'P': (OPC, '', lambda i: i is None),
+       'E': (EXT, '', lambda i: es_e(i) and i['marcador'] == 'compartido' and i['aviso_por_peticion']),
+       'Em': (EXT, 'NATIVO_MARCADOR=si_hace_falta', lambda i: es_e(i) and i['marcador'] == 'del_proceso' and i['aviso_por_peticion']),
+       'Ea': (EXT, 'NATIVO_ACTIVA=si_hace_falta', lambda i: es_e(i) and i['marcador'] == 'compartido' and not i['aviso_por_peticion']),
+       'L': (EXT, f'NATIVO_LIB={LIB}', lambda i: i is not None and i.get('biblioteca') == LIB and i['enlazadas'] > 0 and pag4k(i)),
+       'C': (EXT, f'NATIVO_LIB={LIB} NATIVO_ENLAZA=no', lambda i: i is not None and i.get('biblioteca') == LIB and i['enlazadas'] == 0 and i.get('encontradas_sin_enlazar', 0) > 0 and pag4k(i)),   # C: L cargada sin enlazar (diagnostico)
+       'M': (EXT, f'NATIVO_LIB={LIB2}', lambda i: i is not None and i.get('biblioteca') == LIB2 and i['enlazadas'] > 0 and pag4k(i))}   # M: otra biblioteca (LIB2=), para comparar dos
+V = E.get('VARIANTES', 'P E L').split(); assert all(x in DEF for x in V) and (CAL or len(V) == 3), V
+ROT = [(V[0],) * 3] if CAL else [(V[0], V[1], V[2]), (V[2], V[0], V[1]), (V[1], V[2], V[0])]
+PUESTOS = ('base', 'control', 'nativo'); DRUPAL = {'base': 8601, 'control': 8605, 'nativo': 8602}
+def entorno(rot):
+    v = dict(zip(PUESTOS, rot)); e = {**rp.env}
+    e['BASE_EXTRA'], e['ENV_BASE'] = DEF[v['base']][0], DEF[v['base']][1]
+    e['JIT_OPC'], e['ENV_JIT'] = DEF[v['control']][0], DEF[v['control']][1]
+    e['NATIVO_OPC'] = DEF[v['nativo']][0]; e['ENV_NATIVO'] = ' '.join(x for x in DEF[v['nativo']][1].split() if not x.startswith('NATIVO_LIB='))   # la biblioteca del puesto nativo va por LIB
+    e['LIB'] = {'L': LIB, 'C': LIB, 'M': LIB2}.get(v['nativo'], '')
+    return v, e
+def arranca(rot):   # (re)arranca los tres servidores con la rotacion, calienta y comprueba; devuelve variantes, entorno, info y trabajadores
+    v, e = entorno(rot)
+    subprocess.run(['bash', '/trabajo/docker/sirve.sh', 'nativo'], env=e, stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL, check=True); time.sleep(1)
+    for nom, w, r in rp.casos:
+        for p in PUESTOS:
+            for _ in range(int(E.get('CALIENTA', 5))): rp.pide(rp.S[p][w], r)
+    info = comprueba(v); H = {p: rp.hijo(p) for p in PUESTOS}
+    return v, e, info, H
+def comprueba(v):   # cada servidor tiene la variante que le toca; devuelve lo que dijo cada uno
+    r = {}
+    for p, x in v.items():
+        c = rp.http.client.HTTPConnection('localhost', DRUPAL[p], timeout=100); c.request('GET', '/_info.php'); s = c.getresponse().read().decode()
+        i = None if s.startswith('null') else json.loads(s.rsplit('}[', 1)[0] + '}')
+        assert DEF[x][2](i), (p, x, 'no es la variante pedida', i); r[p] = i
+    return r
+def ident(p): return [p, open(f'/proc/{p}/stat').read().rsplit(')', 1)[1].split()[19]]   # PID y momento de arranque
+def archivo(f): s = os.stat(f); return [f, s.st_size, int(s.st_mtime)]
+ENTORNO = ('BASE_EXTRA', 'ENV_BASE', 'JIT_OPC', 'ENV_JIT', 'NATIVO_OPC', 'ENV_NATIVO', 'LIB', 'FIJO', 'HIJOS')
+def cabecera(): return {'orden': rp.sys.argv, 'variables': E, 'variantes': V, 'rotaciones': ROT, 'inicio': time.strftime('%Y-%m-%d %H:%M:%S'), 'afinidad': rp.AFINIDAD,
+                        'archivos': [archivo(f) for f in (EXTSO, LIB, LIB2, '/trabajo/docker/sirve.sh') if f and os.path.exists(f)], 'reinicios': []}

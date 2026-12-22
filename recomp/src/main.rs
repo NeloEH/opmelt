@@ -6,7 +6,7 @@ use std::{collections::{BTreeMap, HashMap}, fs, path::PathBuf};
 
 fn main() {
     let a: Vec<String> = std::env::args().collect();
-    if a.len() < 4 { eprintln!("uso: recomp <volcado> <zend_vm_opcodes.h> <carpeta de salida> [--cuenta]"); std::process::exit(2) }
+    if a.len() < 4 { eprintln!("uso: recomp <volcado> <zend_vm_opcodes.h> <carpeta de salida> [--cuenta] [--usa perfil --repite n]"); std::process::exit(2) }
     let nombres = lee::opcodes(&a[2]);
     let mut fns = lee::volcado(&a[1]);
     let valor = |n: &str| a.iter().position(|x| x == n).and_then(|i| a.get(i + 1).cloned());
@@ -15,7 +15,8 @@ fn main() {
     let mut calor: HashMap<String, f64> = HashMap::new();
     if let Some(p) = valor("--usa") {
         let min: f64 = valor("--repite").map_or(3.0, |x| x.parse().unwrap()); let seg: f64 = valor("--seguidas").map_or(0.0, |x| x.parse().unwrap());
-        for l in fs::read_to_string(p).unwrap().lines() { let v: Vec<&str> = l.split(' ').collect(); if v[2].parse::<f64>().unwrap() / v[1].parse::<f64>().unwrap() < seg { continue } let e = calor.entry(v[0].into()).or_insert(0.0); *e = e.max(v[2].parse().unwrap()); }
+        // Perfil «id entradas instrucciones [...]»; la linea «rt» de los contadores fieles no es una funcion.
+        for l in fs::read_to_string(p).unwrap().lines() { let v: Vec<&str> = l.split(' ').collect(); if v[0] == "rt" { continue } if v[2].parse::<f64>().unwrap() / v[1].parse::<f64>().unwrap() < seg { continue } let e = calor.entry(v[0].into()).or_insert(0.0); *e = e.max(v[2].parse().unwrap()); }
         for f in &fns { if let Some(x) = calor.get_mut(&ident(f)) { *x /= f.ops.len() as f64; } }
         fns.retain(|f| calor.get(&ident(f)).map_or(false, |x| *x >= min));
     }
@@ -47,7 +48,7 @@ fn main() {
     for (i, f) in fns.iter().enumerate() { t.push_str(&{ let id = format!("{:016x}", f.h1 ^ f.h2.rotate_left(17)); format!("{{0x{:016x}ull,0x{:016x}ull,E{id},D{id},sizeof(E{id})/4,{i}}},\n", f.h1, f.h2) }) }
     t.push_str("};\n__attribute__((visibility(\"hidden\"))) void *MAN[");
     t.push_str(&format!("{}];\n__attribute__((visibility(\"hidden\"))) uint64_t PERF[8192];\nuint64_t *nativo_perf = PERF;\nstatic const uint32_t mi[] = {{{}}};\n", n_man, (0..n_man as u32).map(|k| k.to_string()).collect::<Vec<_>>().join(",")));
-    t.push_str(&format!("__attribute__((visibility(\"hidden\"))) uint64_t CUENTA[{}];\n", if cuenta { fns.len() * 2 } else { 1 }));
+    t.push_str(&format!("__attribute__((visibility(\"hidden\"))) uint64_t CUENTA[{}];\nuint64_t nativo_cuenta_rt[4];\n", if cuenta { fns.len() * 8 } else { 1 }));
     t.push_str(&format!("nativo_lib nativo_biblioteca = {{ NATIVO_ABI, {}, {}, fns, mi, MAN, {}, PHP_VERSION }};\n", fns.len(), n_man, if cuenta { "CUENTA" } else { "NULL" }));
     t.push_str("extern char __start_puertas[], __stop_puertas[];\nvoid *nativo_limites[2] = { __start_puertas, __stop_puertas };\n");
     fs::write(sal.join("tabla.c"), t).unwrap();

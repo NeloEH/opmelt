@@ -8,7 +8,7 @@ def pide(p, r):
     except Exception as e: return 0, repr(e).encode()
 def limpia(b, p):
     s = re.sub(r'localhost(:|%3A|%253A)860[1-4]', 'HOST', b.decode('utf8', 'replace'))
-    for pat in (r'data-drupal-selector="form-[^"]+"', r'id="form-[^"]+"', r'form-[A-Za-z0-9_-]{43}', r'"permissionsHash":"[0-9a-f]+"', r'nonce["=:\\]+[0-9a-f]{10}', r'_wpnonce=[0-9a-f]{10}', r'[0-9a-f]{10}(?=" /><input type="hidden" name="_wp_http)', r'js-view-dom-id-[0-9a-f]{64}', r'"view_dom_id":"[0-9a-f]+"', r'views_dom_id:[0-9a-f]+', r'--[A-Za-z0-9_-]{11}(?=")', r'name="form_token" value="[^"]+"', r'token=[A-Za-z0-9_-]{43}', r'<lastBuildDate>.*?</lastBuildDate>'): s = re.sub(pat, 'X', s)
+    for pat in (r'\\u0022form-[A-Za-z0-9_-]+\\u0022', r'data-drupal-selector="form-[^"]+"', r'id="form-[^"]+"', r'form-[A-Za-z0-9_-]{43}', r'"permissionsHash":"[0-9a-f]+"', r'nonce["=:\\]+[0-9a-f]{10}', r'_wpnonce=[0-9a-f]{10}', r'[0-9a-f]{10}(?=" /><input type="hidden" name="_wp_http)', r'js-view-dom-id-[0-9a-f]{64}', r'"view_dom_id":"[0-9a-f]+"', r'views_dom_id:[0-9a-f]+', r'--[A-Za-z0-9_-]{11}(?=")', r'name="form_token" value="[^"]+"', r'token=[A-Za-z0-9_-]{43}', r'<lastBuildDate>.*?</lastBuildDate>'): s = re.sub(pat, 'X', s)
     return s
 import json
 i = json.loads(pide(8602, '/_info.php')[1].decode().rsplit('}[', 1)[0] + '}'); tot = i['instrucciones_enlazadas'] + i['instrucciones_sin_version']

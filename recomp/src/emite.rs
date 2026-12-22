@@ -50,7 +50,12 @@ impl<'a> Emisor<'a> {
         let (f, id) = (self.f, &self.id); let ent: Vec<usize> = self.entradas().into_iter().collect();
         let mut c = String::new();
         let _ = writeln!(c, "/* {} {} */\nFUNCION(F{id})\n{{\n\tconst zend_op *B;", f.nombre.replace("*/", ""), f.sitio.replace("*/", ""));
-        if self.cuenta { let _ = writeln!(c, "\tCUENTA[{}]++;", self.num * 2); }
+        // --cuenta: 8 contadores por funcion (ver PASO en rt.h). Las entradas en orden: las primeras, hasta pasar los RECV, son llamadas; las demas, reentradas.
+        if self.cuenta {
+            let pre = f.ops.iter().take_while(|o| matches!(self.n(o), "RECV" | "RECV_INIT" | "RECV_VARIADIC")).count();
+            let k = ent.iter().filter(|p| **p <= pre).count();
+            let _ = writeln!(c, "\tCUENTA[{b} + (e < {k} ? 0 : 2)]++;", b = self.num * 8);
+        }
         c.push_str("\tif (EXPECTED(e == 0)) ENT(0);\n\tswitch (e) {");
         for (k, n) in ent.iter().enumerate() { let _ = write!(c, " case {k}: ENT({n});"); }
         c.push_str(" default: __builtin_unreachable(); }\n");
@@ -81,14 +86,24 @@ impl<'a> Emisor<'a> {
         if n == "OP_DATA" { return }
         let _ = write!(c, "L{i}: /* {n} */ ");
         let h = self.man[&o.man];
-        if self.cuenta { let _ = write!(c, "CUENTA[{}]++; ", self.num * 2 + 1); }
+        let ini = c.len();
+        if self.cuenta { let _ = write!(c, "CUENTA[{}]++; ", self.num * 8 + 1); }
         let _ = write!(c, "VEZ({}); ", o.cod);
         let mut m = "H";
-        if !self.lento { if let Some(r) = self.rapido(i, o, n) { c.push_str(&r); if r.ends_with('\n') { return } c.push(' '); m = "HF"; } }
+        let z = if self.cuenta { format!("CUENTA[{}]++; ", self.num * 8 + 3) } else { String::new() };
+        if !self.lento { if let Some(r) = self.rapido(i, o, n) { c.push_str(&r); if r.ends_with('\n') { return self.cuenta_salidas(c, ini, n) } c.push(' '); m = "HF"; } }
         match self.clase(n) {
-            Clase::Sale => { let _ = writeln!(c, "{m}({i}, {h}); return;"); }
+            Clase::Sale => { let _ = writeln!(c, "{z}{m}({i}, {h}); return;"); }
             Clase::Llama if i + 1 < self.f.ops.len() => { let _ = write!(c, "if (EXPECTED(r_do_otro(B + {i}, {h}))) goto L{};", i + 1); self.sigue(c, i, ent) }
-            _ => { let _ = write!(c, "{m}({i}, {h});"); self.sigue(c, i, ent) }
+            _ => { let _ = write!(c, "{z}{m}({i}, {h});"); self.sigue(c, i, ent) }
         }
+        self.cuenta_salidas(c, ini, n)
+    }
+    /// --cuenta: cada vuelta al interprete se cuenta como fin de la funcion (4), salida para llamar (6) u otra salida (5).
+    fn cuenta_salidas(&self, c: &mut String, ini: usize, n: &str) {
+        if !self.cuenta { return }
+        let k = self.num * 8 + if n.starts_with("RETURN") || n == "GENERATOR_RETURN" { 4 } else if matches!(n, "DO_ICALL" | "DO_UCALL" | "DO_FCALL" | "DO_FCALL_BY_NAME" | "INCLUDE_OR_EVAL") { 6 } else { 5 };
+        let t = c[ini..].replace("return;", &format!("{{ CUENTA[{k}]++; return; }}")).replace("SI_SIGUE(", &format!("SI_SIGUE_C({k}, "));
+        c.truncate(ini); c.push_str(&t);
     }
 }

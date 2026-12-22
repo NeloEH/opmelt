@@ -108,7 +108,7 @@ AI int usuario(const zend_op *o, zend_execute_data *c, zval *ret) {
 	return entra(o + 1);
 }
 static zend_never_inline int por_zend(const zend_op *o, u h) {
-	zend_execute_data *x = execute_data; opline = o; MAN[h]();
+	zend_execute_data *x = execute_data; opline = o; MAN_D(h);
 	if (EXPECTED(opline == o + 1)) return 1;
 	return execute_data != x ? entra(o + 1) : 0;
 }
@@ -157,7 +157,7 @@ COM int r_do_fcall(const zend_op *o, u r, u h) {
 	return 1;
 }
 #define RAROS (ZEND_CALL_CODE | ZEND_CALL_TOP | ZEND_CALL_HAS_SYMBOL_TABLE | ZEND_CALL_FREE_EXTRA_ARGS | ZEND_CALL_ALLOCATED | ZEND_CALL_HAS_EXTRA_NAMED_PARAMS)
-#define NORMAL() if (UNEXPECTED(ZEND_CALL_INFO(X) & RAROS)) { opline = o; MAN[h](); return; } zval *d = X->return_value; X->opline = o
+#define NORMAL() if (UNEXPECTED(ZEND_CALL_INFO(X) & RAROS)) { opline = o; MAN_D(h); return; } zval *d = X->return_value; X->opline = o
 AI void sale(void) {
 	zend_execute_data *x = X, *p = x->prev_execute_data;
 	EG(current_execute_data) = p;
@@ -171,9 +171,9 @@ AI void sale(void) {
 	opline = p->opline + 1;
 }
 COM void r_ret_k(const zend_op *o, const zval *k, u h) { NORMAL(); if (d) ZVAL_COPY(d, k); sale(); }
-COM void r_ret_t(const zend_op *o, u a, u h) { zval *v = V(a); if (UNEXPECTED(Z_ISREF_P(v))) { opline = o; MAN[h](); return; } NORMAL(); if (d) ZVAL_COPY_VALUE(d, v); else zval_ptr_dtor_nogc(v); sale(); }
+COM void r_ret_t(const zend_op *o, u a, u h) { zval *v = V(a); if (UNEXPECTED(Z_ISREF_P(v))) { opline = o; MAN_D(h); return; } NORMAL(); if (d) ZVAL_COPY_VALUE(d, v); else zval_ptr_dtor_nogc(v); sale(); }
 COM void r_ret_cv(const zend_op *o, u a, u h) {
-	zval *v = V(a); if (UNEXPECTED(Z_TYPE_P(v) == IS_UNDEF)) { opline = o; MAN[h](); return; }
+	zval *v = V(a); if (UNEXPECTED(Z_TYPE_P(v) == IS_UNDEF)) { opline = o; MAN_D(h); return; }
 	NORMAL();
 	if (d) {
 		if (!Z_REFCOUNTED_P(v)) ZVAL_COPY_VALUE(d, v);
@@ -245,6 +245,27 @@ AI int dim(char op, char mc, zval *c, char mk, const zval *ks, zend_long kl, u r
 #define Kt(b) V(b), 0
 #define DEF(o, c, tc, k, tk) COM int r_dim_##o##c##k(tc a, tk b, u r) { return dim(#o[0], #c[0], C##c(a), #k[0], K##k(b), r); }
 TODAS_DIM(DEF)
+/* Asignar en un array: solo si no esta compartido, la clave ya existe, el elemento no es referencia y soltar el valor viejo no puede ejecutar PHP ni toca el recolector.
+   Lo demas (insertar, separar, referencias, destructores, avisos) lo hace Zend. Como Zend: primero se escribe y despues se suelta el valor viejo. */
+AI int adim(zval *c, char mk, const zval *ks, zend_long kl, char vt, zval *v) {
+	zval *e, g;
+	ZVAL_DEREF(c);
+	if (UNEXPECTED(Z_TYPE_P(c) != IS_ARRAY) || UNEXPECTED(GC_REFCOUNT(Z_ARRVAL_P(c)) != 1)) return 0;
+	if (vt == 'c') { ZVAL_DEREF(v); if (UNEXPECTED(Z_TYPE_P(v) == IS_UNDEF)) return 0; }
+	else if (vt == 't' && UNEXPECTED(Z_ISREF_P(v))) return 0;
+	if (mk == 't' && UNEXPECTED(Z_ISREF_P(ks))) return 0;
+	if (UNEXPECTED(!busca(Z_ARRVAL_P(c), mk, ks, kl, &e)) || !e || UNEXPECTED(Z_TYPE_P(e) == IS_INDIRECT) || UNEXPECTED(!soltable(e))) return 0;
+	ZVAL_COPY_VALUE(&g, e);
+	if (vt == 't') ZVAL_COPY_VALUE(e, v); else ZVAL_COPY(e, v);
+	suelta(&g);
+	if (mk == 't') suelta((zval *) ks);
+	return 1;
+}
+#define Ak(c) 'k', (zval *) c
+#define Ac(c) 'c', V(c)
+#define At(c) 't', V(c)
+#define DEFA(k, tk, vv, tv) COM int r_adim_##k##vv(u a, tk b, tv c) { return adim(V(a), #k[0], K##k(b), A##vv(c)); }
+TODAS_ADIM(DEFA)
 COM int r_free(u a) { zval *p = V(a); if (UNEXPECTED(!soltable(p))) return 0; suelta(p); return 1; }
 COM int r_count(u a, u r) { zval *p = V(a); ZVAL_DEREF(p); if (UNEXPECTED(Z_TYPE_P(p) != IS_ARRAY)) return 0; ZVAL_LONG(V(r), zend_hash_num_elements(Z_ARRVAL_P(p))); return 1; }
 COM int r_fer_cv(u a, u r) { zval *p = V(a); ZVAL_DEREF(p); if (UNEXPECTED(Z_TYPE_P(p) != IS_ARRAY)) return 0; ZVAL_COPY(V(r), p); Z_FE_POS_P(V(r)) = 0; return 1; }

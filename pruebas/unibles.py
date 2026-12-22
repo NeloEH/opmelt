@@ -4,7 +4,9 @@ import collections, re
 nom = {int(m[2]): m[1] for m in re.finditer(r'#define ZEND_(\w+)\s+(\d+)$', open('/usr/local/include/php/Zend/zend_vm_opcodes.h').read(), re.M) if not m[1].startswith('VM_')}
 rot = lambda x, r: ((x << r) | (x >> (64 - r))) & (2**64 - 1)
 uso = collections.Counter(); ins = collections.Counter()
-for l in open('/obra/uso.txt'): i, e, n = l.split(); uso[i] += int(e); ins[i] += int(n)
+for l in open('/obra/uso.txt'):   # columnas: id entradas instrucciones llamadas ...; «llamadas» (la 4.a) son las llamadas PHP reales
+    v = l.split()
+    if v[0] != 'rt': uso[v[0]] += int(v[3] if len(v) > 3 else v[1]); ins[v[0]] += int(v[2])
 PURA = set('NOP RECV RECV_INIT RETURN FETCH_OBJ_R FETCH_OBJ_IS FETCH_DIM_R FETCH_DIM_IS ISSET_ISEMPTY_CV ISSET_ISEMPTY_PROP_OBJ ISSET_ISEMPTY_DIM_OBJ TYPE_CHECK IS_IDENTICAL IS_NOT_IDENTICAL IS_EQUAL IS_NOT_EQUAL IS_SMALLER IS_SMALLER_OR_EQUAL JMP JMPZ JMPNZ JMPZ_EX JMPNZ_EX BOOL BOOL_NOT QM_ASSIGN COALESCE FETCH_CONSTANT FETCH_CLASS_CONSTANT VERIFY_RETURN_TYPE COUNT STRLEN FREE FETCH_THIS ADD SUB MUL BW_AND BW_OR JMP_SET INSTANCEOF IN_ARRAY JMP_NULL FETCH_STATIC_PROP_R FETCH_STATIC_PROP_IS'.split())
 ASIG = PURA | set('ASSIGN ASSIGN_OBJ OP_DATA PRE_INC PRE_DEC POST_INC POST_DEC ASSIGN_OP CAST FE_RESET_R FE_FETCH_R FE_FREE'.split())
 INTERNA = ASIG | set('INIT_FCALL INIT_NS_FCALL_BY_NAME INIT_FCALL_BY_NAME DO_ICALL SEND_VAL SEND_VAR SEND_VAL_EX SEND_VAR_EX FRAMELESS_ICALL_0 FRAMELESS_ICALL_1 FRAMELESS_ICALL_2 FRAMELESS_ICALL_3 CONCAT FAST_CONCAT ROPE_INIT ROPE_ADD ROPE_END INIT_ARRAY ADD_ARRAY_ELEMENT JMP_FRAMELESS'.split())

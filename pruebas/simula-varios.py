@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-# simula-varios.py <nombre=motor[,biblioteca]> ... : instrucciones y fallos de memoria de UNA peticion (callgrind), sin depender de la velocidad del equipo.
+# simula-varios.py <nombre=motor[,biblioteca|-]> ... : instrucciones y fallos de memoria de UNA peticion (callgrind), sin depender de la velocidad del equipo.
 # Ciclos estimados = instrucciones + 10 por fallo de la cache L1 + 100 por fallo de la ultima cache + 10 por salto mal previsto. Sirve para comparar variantes; el tiempo real manda.
 import os, re, subprocess, sys
 PAG = [x for x in [('Drupal login', 'localhost:8601', '/user/login'), ('WordPress busqueda', 'localhost:8603', '/?s=camino')] if os.environ.get('PAGINA', '') in x[0]]
 def tot(nom, fpm, lib, host, uri, n):
-    m = 'nativo' if lib else 'base'
+    m = 'nativo' if lib else 'base'; lib = '' if lib == '-' else lib   # «-»: la extension sin biblioteca
     subprocess.run(['bash', '/trabajo/pruebas/simula.sh', m, host, uri, str(n)], check=True, env={**os.environ, 'FPM': fpm, 'LIB': lib or '', 'SALIDA': nom}, stderr=subprocess.DEVNULL)
     t = open(f'/obra/cg-{nom}-{n}').read(); ev = re.search(r'^events: (.*)', t, re.M)[1].split(); v = re.findall(r'^(?:totals|summary): (.*)', t, re.M)[-1].split(); return dict(zip(ev, map(int, v + ['0'] * 9)))
 for pag, host, uri in PAG:

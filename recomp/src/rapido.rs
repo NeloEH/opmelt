@@ -107,6 +107,10 @@ impl<'a> Emisor<'a> {
             "ISSET_ISEMPTY_PROP_OBJ" if o.t2 == K && o.t1 != K => self.cond(i, o, format!("r_iobj{t_}({}, {}, {})", if o.t1 == 0 { 0 } else { d1 }, o.ext & !1, o.ext & 1)),
             "ASSIGN_OBJ" if o.t2 == K && o.tr == 0 && (o.t1 == 0 || o.t1 == CV) && i + 2 < self.f.ops.len() => { let d = &self.f.ops[i + 1];
                 format!("if (EXPECTED(r_aobj_{}({}, {}, {}))) goto L{};", match d.t1 { K => "k", CV => "cv", _ => "t" }, if o.t1 == 0 { 0 } else { d1 }, o.ext, self.d(i + 1, d.t1, d.c1), i + 2) }
+            // $a[clave] = valor: la instruccion siguiente (OP_DATA) trae el valor; si el camino rapido no puede, Zend hace las dos.
+            "ASSIGN_DIM" if o.t1 == CV && o.tr == 0 && i + 2 < self.f.ops.len() && matches!(self.f.ops[i + 1].t1, K | CV | TMP) => { let d = &self.f.ops[i + 1];
+                let (mk, k) = match o.t2 { K => if let Some(k) = self.entero(o.o2) { ('l', format!("{k}L")) } else if self.texto(o.o2) { ('s', p2) } else { return None }, CV => ('v', o.c2.to_string()), TMP => ('t', o.c2.to_string()), _ => return None };
+                format!("if (EXPECTED(r_adim_{mk}{}({d1}, {k}, {}))) goto L{};", match d.t1 { K => 'k', CV => 'c', _ => 't' }, self.d(i + 1, d.t1, d.c1), i + 2) }
             "FETCH_THIS" => format!("if (EXPECTED(Z_TYPE(X->This) == IS_OBJECT)) {{ ZVAL_OBJ_COPY(V({r}), Z_OBJ(X->This)); goto L{s}; }}"),
             "FETCH_CONSTANT" => format!("{{ zend_constant *c = CACHE({}); if (EXPECTED(c != NULL) && EXPECTED(!((uintptr_t) c & 1))) {{ ZVAL_COPY_OR_DUP(V({r}), &c->value); goto L{s}; }} }}", o.ext),
             "FETCH_CLASS_CONSTANT" if o.t2 == K && o.t1 == K => format!("{{ zval *c = CACHE({} + 8); if (EXPECTED(c != NULL)) {{ ZVAL_COPY_OR_DUP(V({r}), c); goto L{s}; }} }}", o.ext),
