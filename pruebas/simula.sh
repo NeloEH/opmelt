@@ -2,7 +2,7 @@
 # FPM=<motor> LIB=<biblioteca> SALIDA=<nombre> simula.sh <base|nativo> <host:puerto> <uri> <peticiones> : instrucciones y fallos de cache por peticion (callgrind)
 m=$1; host=$2; uri=$3; n=${4:-3}; export VALGRIND_LIB
 sed "s#/run/base#/run/vg#g;s#/obra/fpm-base#/obra/fpm-vg#g" /obra/fpm-base.conf | grep -v '^pm' | sed 's/=www-data/=root/' > /obra/fpm-vg.conf; printf 'pm=static\npm.max_children=1\nrequest_terminate_timeout=0\n' >> /obra/fpm-vg.conf
-rm -rf /tmp/cg; mkdir -m777 /tmp/cg; EX=; [ $m = nativo ] && { EX="-d zend_extension=/obra/ext/modules/nativo.so"; export NATIVO_LIB=${LIB-/obra/web.so} NATIVO_PAGINAS=4k; }
+rm -rf /tmp/cg; mkdir -m777 /tmp/cg; EX=; [ $m = nativo ] && { EX="-d zend_extension=/obra/ext/modules/opmelt.so"; export NATIVO_LIB=${LIB-/obra/web.so} NATIVO_PAGINAS=4k; }
 valgrind --tool=callgrind --cache-sim=yes --branch-sim=yes --I1=32768,8,64 --D1=49152,12,64 --LL=1310720,10,64 --callgrind-out-file=/tmp/cg/o.%p ${FPM:-php-fpm} -F -R -c /obra/php-web.ini -d extension_dir=$(php-config --extension-dir) -y /obra/fpm-vg.conf $EX >/tmp/vg.log 2>&1 &
 for k in $(seq 60); do [ -S /run/vg.sock ] && break; sleep 1; done; sleep 3
 raiz=/sitio/drupal/web; [ $host = localhost:8603 ] && raiz=/sitio/wp

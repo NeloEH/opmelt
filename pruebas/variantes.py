@@ -3,19 +3,22 @@
 # Se importa despues de repite.py (usa su entorno, sus puertos y sus funciones).
 import json, os, subprocess, time
 import repite as rp
-E = rp.E; LIB = E.get('LIB', '/obra/sel68g.so'); LIB2 = E.get('LIB2', ''); CAL = E.get('CALIBRA') == '1'; EXTSO = '/obra/ext/modules/nativo.so'
+E = rp.E; LIB = E.get('LIB', '/obra/sel68g.so'); LIB2 = E.get('LIB2', ''); CAL = E.get('CALIBRA') == '1'; EXTSO = '/obra/ext/modules/opmelt.so'
 OPC = '-d opcache.jit=disable'; EXT = f'{OPC} -d zend_extension={EXTSO}'
 pag4k = lambda i: i['paginas'] in ('texto=4k opcache=normal', 'texto=4k opcache=alineada')   # paginas de 4 KB; «alineada»: opcache cayo por azar en una direccion multiplo de 2 MB (sin paginas de 2 MB)
 es_e = lambda i: i is not None and not i['funciones_en_biblioteca'] and not i['enlazadas'] and pag4k(i)
 # nombre: (opciones de PHP, variables, comprobacion de nativo_info() en ese servidor)
 DEF = {'P': (OPC, '', lambda i: i is None),
-       'E': (EXT, '', lambda i: es_e(i) and i['marcador'] == 'compartido' and i['aviso_por_peticion']),
+       'Po': (OPC, 'OPMELT_CLASSMAP=opt', lambda i: i is None),   # Po y Ps: PHP oficial con el autoloader de Drupal optimizado y con el de siempre (pruebas/autoload-variantes.sh pon)
+       'Ps': (OPC, 'OPMELT_CLASSMAP=sin', lambda i: i is None),
+       'E': (EXT, '', lambda i: es_e(i) and i['marcador'] == 'compartido' and i['aviso_por_peticion'] and 'cache_llamadas' not in i),
+       'K': (EXT, 'NATIVO_LLAMADAS=1', lambda i: es_e(i) and i['marcador'] == 'compartido' and 'cache_llamadas' in i),   # K: E con la cache de llamadas por nombre (opmelt.llamadas)
        'Em': (EXT, 'NATIVO_MARCADOR=si_hace_falta', lambda i: es_e(i) and i['marcador'] == 'del_proceso' and i['aviso_por_peticion']),
        'Ea': (EXT, 'NATIVO_ACTIVA=si_hace_falta', lambda i: es_e(i) and i['marcador'] == 'compartido' and not i['aviso_por_peticion']),
        'L': (EXT, f'NATIVO_LIB={LIB}', lambda i: i is not None and i.get('biblioteca') == LIB and i['enlazadas'] > 0 and pag4k(i)),
        'C': (EXT, f'NATIVO_LIB={LIB} NATIVO_ENLAZA=no', lambda i: i is not None and i.get('biblioteca') == LIB and i['enlazadas'] == 0 and i.get('encontradas_sin_enlazar', 0) > 0 and pag4k(i)),   # C: L cargada sin enlazar (diagnostico)
        'M': (EXT, f'NATIVO_LIB={LIB2}', lambda i: i is not None and i.get('biblioteca') == LIB2 and i['enlazadas'] > 0 and pag4k(i))}   # M: otra biblioteca (LIB2=), para comparar dos
-V = E.get('VARIANTES', 'P E L').split(); assert all(x in DEF for x in V) and (CAL or len(V) == 3), V
+V = E.get('VARIANTES', 'P E L').split(); MAPA = 'Po' in V or 'Ps' in V; assert all(x in DEF for x in V) and (CAL or len(V) == 3), V
 ROT = [(V[0],) * 3] if CAL else [(V[0], V[1], V[2]), (V[2], V[0], V[1]), (V[1], V[2], V[0])]
 PUESTOS = ('base', 'control', 'nativo'); DRUPAL = {'base': 8601, 'control': 8605, 'nativo': 8602}
 def entorno(rot):
@@ -39,6 +42,9 @@ def comprueba(v):   # cada servidor tiene la variante que le toca; devuelve lo q
         c = rp.http.client.HTTPConnection('localhost', DRUPAL[p], timeout=100); c.request('GET', '/_info.php'); s = c.getresponse().read().decode()
         i = None if s.startswith('null') else json.loads(s.rsplit('}[', 1)[0] + '}')
         assert DEF[x][2](i), (p, x, 'no es la variante pedida', i); r[p] = i
+        if MAPA:   # que autoloader carga de verdad cada servidor: Po el optimizado, Ps el de siempre; los demas, el del sitio (se apunta)
+            c = rp.http.client.HTTPConnection('localhost', DRUPAL[p], timeout=100); c.request('GET', '/_clases.php'); m = json.loads(c.getresponse().read().decode())['mapa']
+            assert x not in ('Po', 'Ps') or (m > 1000) == (x == 'Po'), (p, x, 'autoloader equivocado', m); r[p] = (i or {}) | {'mapa': m}
     return r
 def ident(p): return [p, open(f'/proc/{p}/stat').read().rsplit(')', 1)[1].split()[19]]   # PID y momento de arranque
 def archivo(f): s = os.stat(f); return [f, s.st_size, int(s.st_mtime)]

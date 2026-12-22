@@ -9,6 +9,8 @@ mariadb --skip-ssl -hdb -uroot -plocal -e "create database if not exists wp; cre
 cd /sitio
 [ -d drupal/vendor ] || composer create-project -n --no-progress drupal/recommended-project:${DRUPAL_V:-^11} drupal 2>&1 | tail -3
 cd drupal; [ -x vendor/bin/drush ] || composer require -n --no-progress drush/drush 2>&1 | tail -2
+# Autoloader de Composer optimizado (mapa de clases completo): un 5 % menos de CPU en Drupal con PHP oficial (0.2.6). AUTOLOAD=sin deja el de siempre.
+[ "${AUTOLOAD:-}" = sin ] || { composer config optimize-autoloader true && composer dump-autoload -n --optimize 2>&1 | tail -1; }
 [ -f web/sites/default/settings.php ] || php -d memory_limit=1G vendor/drush/drush/drush.php si standard -y --db-url=mysql://root:local@db/drupal --site-name="Drupal de prueba" --account-name=admin --account-pass=admin 2>&1 | tail -3
 cd /sitio; curl -sfL -o /usr/local/bin/wp https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar; chmod +x /usr/local/bin/wp
 mkdir -p wp; cd wp; W="php -d memory_limit=1G /usr/local/bin/wp --allow-root"
@@ -29,5 +31,5 @@ if [ ! -f /sitio/.contenido ]; then
 fi
 cp /trabajo/pruebas/web/_*.php /sitio/drupal/web/; cp /trabajo/pruebas/web/_todo.php /sitio/wp/
 chown -R www-data /sitio/drupal/web/sites/default /sitio/wp/wp-content
-mkdir -p /obra/ext; cp /trabajo/ext/* /obra/ext/; cd /obra/ext; [ -f Makefile ] || { phpize && ./configure; } >/dev/null; make 2>&1 | grep -E "error:|warning:" || true
-ls -la /obra/ext/modules/nativo.so
+mkdir -p /obra/ext; cp /trabajo/ext/* /obra/ext/; cd /obra/ext; grep -qs opmelt.la Makefile || { phpize && ./configure; } >/dev/null; make 2>&1 | grep -E "error:|warning:" || true
+ls -la /obra/ext/modules/opmelt.so

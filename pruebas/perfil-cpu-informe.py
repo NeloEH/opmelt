@@ -96,7 +96,7 @@ def reparte(data, maps):
         if n == 'php-fpm':
             s, f = nombre_php(v); c = grupo_php(s, f); g[c] += per; sim[(c, s)] += per
         elif re.match(r'.*\.so$', n) and os.path.dirname(p) == '/obra': pend.append((v, per))
-        elif n == 'nativo.so': g['Extension Opmelt (nativo.so)'] += per
+        elif n in ('nativo.so', 'opmelt.so'): g['Extension Opmelt (opmelt.so)'] += per
         elif n.startswith(('libc.so', 'libm.so', 'ld-linux')): g['libc y cargador'] += per; sim[('libc y cargador', n)] += per
         else: g['Otras bibliotecas: ' + n.split('.so')[0]] += per
     grupos_lib({v for v, _ in pend})

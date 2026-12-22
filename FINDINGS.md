@@ -282,6 +282,17 @@ A borrowed KVM server, measured in isolation and wiped afterwards: 12 vCPU Intel
 
 **What this means for use.** Stock PHP stays the reference. The extension alone showed no overhead here and stays an experimental configuration with no demonstrated saving on this server. Loading the 68-function library is not recommended: it cost 2-4% CPU on this machine. Fewer delegations to Zend and cheaper entry and exit are the priority hypotheses for future tests; this particular size reduction produced no detectable improvement. The selection is closed here, without relaxing the thresholds or searching other subsets on the same data.
 
+## Loop profiler and two experiments (0.2.6, laptop container)
+
+A sampling profiler (`opmelt.muestrea`, `pruebas/bucles.py`) records the PHP instruction, the PHP stack and the engine function at each CPU tick, then measures the time spent inside each PHP loop per route, with a resampled interval. Candidate rule fixed beforehand: at least 2% of a route, 2,000 samples, lower bound at least 1.5%.
+
+- **WordPress**: one loop passes, `WP_Hook::apply_filters` (4-7% of each page). About 2% of the page is resolving the callback name again on every `call_user_func_array`.
+- **Drupal**: no loop passes. Composer's class loader is 8-9% inclusive, mostly `file_exists` while it probes PSR-4 directories.
+
+**Call cache (`opmelt.llamadas=1`, off by default).** It remembers, within a request, which function a plain global name resolves to; everything else goes to PHP's own code. The output was identical to PHP's, and 87% of lookups hit the cache. Rule fixed beforehand: upper bound of K/P below 0.99. **Result: a real but small saving, below the rule.** On the laptop K/E was 1.001 [0.990–1.012]. On the VPS (same 18 restarts, four WordPress pages, intervals about ±0.3%) K/E was 0.996 [0.993–0.999] and K/P 0.996 [0.994–0.999]: about 0.4%, not the 2% the profiler attributed to name resolution. What the profiler attributes to an instruction is not what removing it saves. It stays off by default.
+
+**Optimised Composer autoloader in Drupal (configuration only, no Opmelt).** `composer dump-autoload --optimize` grows the class map from 99 to 6,569 classes, so most classes are found without touching the disk. The 25 routes gave identical output. Rule fixed beforehand: upper bound below 0.99. **Result: about 6% less CPU on stock PHP, confirmed on the VPS.** On the laptop 0.948 [0.935–0.960]; on the VPS the optimised map against the old one was 0.942 [0.939–0.945] over four uncached Drupal pages and 18 restarts (front 0.964, node 0.943, login 0.902, term 0.961). Control: the site's own (optimised) autoloader against the same map loaded through the switch, 1.000 [0.996–1.003]. Since 0.2.6 the test site uses the optimised autoloader (`docker/instala.sh`; `AUTOLOAD=sin` keeps the old one), so Drupal figures from before 0.2.6 are not directly comparable with later ones.
+
 ## Measuring
 
 - Speed changes each time PHP restarts, because the process lands in different memory. Repeating requests does not average that out; restarting does.

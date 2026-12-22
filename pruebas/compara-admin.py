@@ -16,7 +16,7 @@ def pide(o, p, r):
     try: x = o.open(f'http://localhost:{p}{r}', timeout=200); return x.status, x.read()
     except urllib.error.HTTPError as e: return e.code, e.read()
 def mas(s):
-    for pat in (r'[0-9a-f]{10}', r'token=[\w-]+', r'\d+(\.\d+)? (sec|min|MB|GB|KB|seconds?|minutes?|hours?|days?)\b', r'form_token[^>]+', r'\b\d{10}\b', r'[A-Za-z0-9_-]{43}', r'nativo', r'\d\d:\d\d(:\d\d)?', r'value="860\d"'): s = re.sub(pat, 'X', s)
+    for pat in (r'[0-9a-f]{10}', r'token=[\w-]+', r'\d+(\.\d+)? (sec|min|MB|GB|KB|seconds?|minutes?|hours?|days?)\b', r'form_token[^>]+', r'\b\d{10}\b', r'[A-Za-z0-9_-]{43}', r'nativo', r'[Oo]pmelt', r'\d\d:\d\d(:\d\d)?', r'value="860\d"'): s = re.sub(pat, 'X', s)
     return s
 mal = 0
 for dr, p, rs in ((True, 8601, RD), (False, 8603, RW)):

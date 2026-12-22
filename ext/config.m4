@@ -1,2 +1,2 @@
-PHP_ARG_ENABLE([nativo],[si activar nativo],[AS_HELP_STRING([--enable-nativo],[codigo PHP recompilado])],[yes])
-PHP_NEW_EXTENSION(nativo, nativo.c, $ext_shared,, -O2 -Wall, , yes)
+PHP_ARG_ENABLE([opmelt],[si activar opmelt],[AS_HELP_STRING([--enable-opmelt],[codigo PHP recompilado])],[yes])
+PHP_NEW_EXTENSION(opmelt, nativo.c muestra.c llamadas.c, $ext_shared,, -O2 -Wall, , yes)

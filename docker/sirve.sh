@@ -28,12 +28,12 @@ F=${FIJO:+taskset -c $FIJO}
 # FPM_BASE, FPM_JIT y FPM_NATIVO permiten usar otro motor de PHP en cada servidor; ENV_* y BASE_EXTRA, JIT_OPC y NATIVO_EXTRA, otras variables y opciones; LIB vacio, sin biblioteca nativa; USUARIO=root solo para perfilar
 sed -i "s/=www-data/=${USUARIO:-www-data}/" /obra/fpm-*.conf
 DIRX="-d extension_dir=$(php-config --extension-dir)"
-EX="$DIRX -d zend_extension=/obra/ext/modules/nativo.so"
+EX="$DIRX -d zend_extension=/obra/ext/modules/opmelt.so"
 # MIDE_ARRANQUE=1: el CPU del proceso que arranca cada servidor (inicia los modulos y se va al pasar a segundo plano) queda en /run/arranque-<servidor>.ms
 M() { [ -n "$MIDE_ARRANQUE" ] && echo "python3 /trabajo/pruebas/cpu-proceso.py /run/arranque-$1.ms"; }
 # Si un servidor no arranca, el script termina con error (antes lo tapaba el exito de nginx)
 $(M base) env -u NATIVO_LIB $ENV_BASE $F ${FPM_BASE:-php-fpm} $DIRX -R -c /obra/php-web.ini -y /obra/fpm-base.conf $BASE_EXTRA -D || { echo "sirve.sh: no arranca base" >&2; exit 1; }
 $(M jit) env -u NATIVO_LIB $ENV_JIT $F ${FPM_JIT:-php-fpm} $DIRX -R -c /obra/php-web.ini -y /obra/fpm-jit.conf ${JIT_OPC--d opcache.jit=tracing -d opcache.jit_buffer_size=256M} -D || { echo "sirve.sh: no arranca jit" >&2; exit 1; }
-if [ "$1" = graba ]; then touch /obra/web.vol; chmod 666 /obra/web.vol; NATIVO_GRABA=/obra/web.vol php-fpm -R -c /obra/php-web.ini -y /obra/fpm-nativo.conf $EX -D || { echo "sirve.sh: no arranca nativo" >&2; exit 1; }
-else touch /obra/falta.txt; chmod 666 /obra/falta.txt; NATIVO_FALTA=/obra/falta.txt NATIVO_LIB=${LIB-/obra/web.so} $(M nativo) env $ENV_NATIVO $F ${FPM_NATIVO:-php-fpm} -R -c /obra/php-web.ini -y /obra/fpm-nativo.conf $DIRX ${NATIVO_OPC-$EX} $NATIVO_EXTRA -D || { echo "sirve.sh: no arranca nativo" >&2; exit 1; }; fi
+if [ "$1" = graba ]; then touch /obra/web.vol; chmod 600 /obra/web.vol; NATIVO_GRABA=/obra/web.vol php-fpm -R -c /obra/php-web.ini -y /obra/fpm-nativo.conf $EX -D || { echo "sirve.sh: no arranca nativo" >&2; exit 1; }
+else touch /obra/falta.txt; chmod 600 /obra/falta.txt; NATIVO_FALTA=/obra/falta.txt NATIVO_LIB=${LIB-/obra/web.so} $(M nativo) env $ENV_NATIVO $F ${FPM_NATIVO:-php-fpm} -R -c /obra/php-web.ini -y /obra/fpm-nativo.conf $DIRX ${NATIVO_OPC-$EX} $NATIVO_EXTRA -D || { echo "sirve.sh: no arranca nativo" >&2; exit 1; }; fi
 [ -f /run/nginx-n.pid ] && kill -0 $(cat /run/nginx-n.pid) 2>/dev/null && nginx -c /trabajo/docker/nginx.conf -s reload || nginx -c /trabajo/docker/nginx.conf

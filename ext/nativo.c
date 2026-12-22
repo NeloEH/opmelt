@@ -1,4 +1,4 @@
-/* nativo: enlaza las funciones PHP guardadas por opcache con su version recompilada. */
+/* Opmelt (modulo «opmelt», archivo opmelt.so): enlaza las funciones PHP guardadas por opcache con su version recompilada. */
 #ifndef _GNU_SOURCE
 # define _GNU_SOURCE
 #endif
@@ -13,6 +13,9 @@
 #include "zend_observer.h"
 #include "zend_smart_str.h"
 #include "ext/standard/info.h"
+#include "ext/hash/php_hash.h"
+#include "ext/hash/php_hash_sha.h"
+#include "main/php_main.h"
 #include <dlfcn.h>
 #include <link.h>
 #include <sys/mman.h>
@@ -22,18 +25,40 @@
 #include <unistd.h>
 #include <errno.h>
 #include "nativo.h"
+#include "muestra.h"
+#include "llamadas.h"
 #include <sys/random.h>
 #include <sys/stat.h>
 #include <x86intrin.h>
+#include <elf.h>
+
+#define OPMELT_VERSION "0.2.6"
+#ifndef OPMELT_CONSTRUCCION
+# define OPMELT_CONSTRUCCION "local"   /* el instalador pone una marca propia para reconocer la construccion recien cargada */
+#endif
+#if PHP_VERSION_ID < 80500 || PHP_VERSION_ID >= 80600
+# error "Opmelt solo funciona con PHP 8.5"
+#endif
+#ifdef ZTS
+# error "Opmelt necesita PHP sin hilos (NTS)"
+#endif
+#ifndef __x86_64__
+# error "Opmelt solo funciona en x86-64"
+#endif
+#if ZEND_VM_KIND != ZEND_VM_KIND_HYBRID
+# error "Opmelt necesita la maquina virtual hibrida de Zend (PHP compilado con gcc)"
+#endif
 
 typedef struct { uint64_t enlazadas, sin_version, op_enlazados, op_sin, sin_enlazar; } nativo_marcador;
 static nativo_marcador *marcador, marcador_local;
 static bool marcador_justo, activa_justa, sin_activa, no_enlaza;
 static const nativo_lib *lib;
 static struct stat lib_st; static char lib_ruta[PATH_MAX]; /* identidad de la biblioteca cargada: ruta, fecha y tamano */
-static const char *motivo; /* por que esta apagado; se ve en nativo_info() */
+static const char *motivo; static char motivo_b[256]; /* por que esta apagado; se ve en opmelt_info() */
+static char lib_sha[65], lib_php[32]; static uint32_t lib_abi;
+#define APAGA(...) do { snprintf(motivo_b, sizeof motivo_b, __VA_ARGS__); motivo = motivo_b; zend_error(E_CORE_WARNING, "opmelt: %s", motivo_b); } while (0)
 static int fd_volcado = -1, fd_falta = -1;
-static char *ini_lib, *ini_graba, *ini_falta;
+static const char *ini_lib, *ini_graba, *ini_falta;
 
 /* --- huella de 128 bits --- */
 typedef struct { uint64_t a, b; } huella;
@@ -241,6 +266,7 @@ static size_t nativo_persiste(zend_op_array *oa, void *mem) {
 		const nativo_fn *f = busca(h);
 		if (f && no_enlaza) __atomic_add_fetch(&marcador->sin_enlazar, 1, __ATOMIC_RELAXED);   /* NATIVO_ENLAZA=no: se busca y se encuentra, pero sigue Zend */
 		else if (f) {
+			for (uint32_t i = 0; i < f->n; i++) if (f->entradas[i] >= oa->last) return 0;   /* tabla que no encaja con esta funcion: sigue Zend */
 			for (uint32_t i = 0; i < f->n; i++) ((zend_op *) oa->opcodes)[f->entradas[i]].handler = f->puertas[i];
 			__atomic_add_fetch(&marcador->enlazadas, 1, __ATOMIC_RELAXED); __atomic_add_fetch(&marcador->op_enlazados, oa->last, __ATOMIC_RELAXED);
 		} else {
@@ -283,23 +309,147 @@ static int a_grandes(struct dl_phdr_info *i, size_t n, void *d) {
 }
 /* El primer objeto de la lista es el propio ejecutable de PHP. Se hace antes de crear los procesos hijos, que lo comparten. */
 static int primero_a_grandes(struct dl_phdr_info *i, size_t n, void *d) { a_grandes(i, n, (void *) i->dlpi_addr); return 1; }
+/* La biblioteca la abre el proceso maestro (root): solo se acepta una de confianza. Ruta absoluta sin enlaces simbolicos; el archivo y cada carpeta,
+   de root y sin escritura para grupo ni otros; ELF x86-64 sin dependencias (ni DT_NEEDED, ni RPATH, ni RUNPATH: solo usa simbolos de PHP). Se comprueba y se
+   carga el mismo archivo abierto (/proc/self/fd), y su sha256 queda en opmelt_info(). Las bibliotecas se publican con un nombre nuevo (renombrando), nunca
+   sobrescribiendo una que se pueda estar cargando. Esto admite bibliotecas de confianza; no hace segura una cualquiera. */
+static bool de_confianza(const struct stat *st, bool dir) { return st->st_uid == 0 && !(st->st_mode & (S_IWGRP | S_IWOTH)) && (dir ? S_ISDIR(st->st_mode) : S_ISREG(st->st_mode)); }
+static int abre_segura(const char *ruta) {
+	char p[PATH_MAX]; struct stat st;
+	if (ruta[0] != '/') { APAGA("la biblioteca necesita una ruta absoluta: %s", ruta); return -1; }
+	if (strlen(ruta) >= sizeof p) { APAGA("ruta de la biblioteca demasiado larga"); return -1; }
+	if (lstat("/", &st) || !de_confianza(&st, true)) { APAGA("/ debe ser de root y sin escritura para grupo ni otros"); return -1; }
+	for (size_t i = 1; ; i++) {
+		if (ruta[i] && ruta[i] != '/') continue;
+		memcpy(p, ruta, i); p[i] = 0;
+		if (lstat(p, &st)) { APAGA("no existe %s", p); return -1; }
+		if (S_ISLNK(st.st_mode)) { APAGA("enlace simbolico en la ruta de la biblioteca: %s", p); return -1; }
+		if (!de_confianza(&st, ruta[i] != 0)) { APAGA("%s debe ser de root y sin escritura para grupo ni otros", p); return -1; }
+		if (!ruta[i]) break;
+	}
+	int fd = open(ruta, O_RDONLY | O_NOFOLLOW | O_CLOEXEC); struct stat f;
+	if (fd < 0 || fstat(fd, &f) || f.st_dev != st.st_dev || f.st_ino != st.st_ino) { if (fd >= 0) close(fd); APAGA("la biblioteca cambio mientras se comprobaba"); return -1; }
+	lib_st = f; return fd;
+}
+/* Lee el archivo ya abierto: calcula su sha256 y comprueba la cabecera ELF (x86-64, little endian, version 1, compartida) y que no declare dependencias.
+   No es una validacion ELF completa: lo demas lo comprueba el cargador del sistema. */
+static bool revisa_elf(int fd) {
+	size_t n = (size_t) lib_st.st_size; if (n < sizeof(Elf64_Ehdr)) { APAGA("la biblioteca no es un ELF"); return false; }
+	const unsigned char *m = mmap(NULL, n, PROT_READ, MAP_PRIVATE, fd, 0); if (m == MAP_FAILED) { APAGA("no se pudo leer la biblioteca"); return false; }
+	bool ok = false; const Elf64_Ehdr *e = (const void *) m;
+	PHP_SHA256_CTX c; unsigned char d[32]; PHP_SHA256Init(&c); PHP_SHA256Update(&c, m, n); PHP_SHA256Final(d, &c);
+	for (int i = 0; i < 32; i++) snprintf(lib_sha + 2 * i, 3, "%02x", d[i]);
+	if (memcmp(e->e_ident, ELFMAG, SELFMAG) || e->e_ident[EI_CLASS] != ELFCLASS64 || e->e_ident[EI_DATA] != ELFDATA2LSB || e->e_ident[EI_VERSION] != EV_CURRENT || e->e_version != EV_CURRENT || e->e_type != ET_DYN || e->e_machine != EM_X86_64 || e->e_phentsize != sizeof(Elf64_Phdr)
+	    || e->e_phoff > n || (n - e->e_phoff) / sizeof(Elf64_Phdr) < e->e_phnum) { APAGA("la biblioteca no es un ELF x86-64 compartido"); goto fin; }
+	const Elf64_Phdr *ph = (const void *) (m + e->e_phoff);
+	for (int i = 0; i < e->e_phnum; i++) {
+		if (ph[i].p_type != PT_DYNAMIC) continue;
+		if (ph[i].p_offset > n || ph[i].p_filesz > n - ph[i].p_offset) { APAGA("seccion dinamica fuera del archivo"); goto fin; }
+		const Elf64_Dyn *dn = (const void *) (m + ph[i].p_offset);
+		for (size_t k = 0; k < ph[i].p_filesz / sizeof *dn && dn[k].d_tag != DT_NULL; k++)
+			if (dn[k].d_tag == DT_RPATH || dn[k].d_tag == DT_RUNPATH || dn[k].d_tag == DT_NEEDED) { APAGA("la biblioteca declara dependencias (DT_NEEDED, RPATH o RUNPATH)"); goto fin; }
+	}
+	ok = true;
+fin:
+	munmap((void *) m, n); return ok;
+}
+/* Cada tabla de la biblioteca tiene que estar entera dentro de un tramo cargado de la propia biblioteca, con el permiso que se usa. Lo que va a escribirse
+   tampoco puede tocar la zona RELRO: el cargador la deja de solo lectura despues de reubicar, aunque su tramo diga escritura. */
+typedef struct { uintptr_t base; uintptr_t a[16], b[16]; int f[16], n; uintptr_t ra[4], rb[4]; int nr; } tramos;
+static int junta_tramos(struct dl_phdr_info *i, size_t n, void *d) {
+	tramos *t = d; if (i->dlpi_addr != t->base) return 0;
+	for (int k = 0; k < i->dlpi_phnum && t->n < 16; k++) if (i->dlpi_phdr[k].p_type == PT_LOAD) {
+		t->a[t->n] = i->dlpi_addr + i->dlpi_phdr[k].p_vaddr; t->b[t->n] = t->a[t->n] + i->dlpi_phdr[k].p_memsz; t->f[t->n++] = i->dlpi_phdr[k].p_flags; }
+	for (int k = 0; k < i->dlpi_phnum; k++) if (i->dlpi_phdr[k].p_type == PT_GNU_RELRO) {
+		if (t->nr == 4) { t->n = 0; return 1; }   /* mas de las que se esperan: sin tramos, se rechaza */
+		/* como glibc (_dl_protect_relro): inicio y fin redondeados hacia abajo a la pagina */
+		uintptr_t pg = (uintptr_t) sysconf(_SC_PAGESIZE), a = i->dlpi_addr + i->dlpi_phdr[k].p_vaddr, b = a + i->dlpi_phdr[k].p_memsz;
+		t->ra[t->nr] = a & ~(pg - 1); t->rb[t->nr] = b & ~(pg - 1); t->nr++; }
+	return 1;
+}
+static bool en_lib(const tramos *t, const void *p, size_t bytes, int flags) {
+	uintptr_t a = (uintptr_t) p; if (!p || a + bytes < a) return false;
+	if (flags & PF_W) for (int k = 0; k < t->nr; k++) if (a < t->rb[k] && a + bytes > t->ra[k]) return false;
+	for (int k = 0; k < t->n; k++) if (a >= t->a[k] && a + bytes <= t->b[k]) return (t->f[k] & flags) == flags;
+	return false;
+}
+/* PHP no publica cuantos manejadores tiene su tabla. El indice valido mas alto sale de recorrer las combinaciones que miran zend_vm_set_opcode_handler y su
+   variante con tipos (tipos de operandos, resultado, siguiente instruccion, constantes, saltos y tipos deducidos): todo indice hasta ese cae dentro de la tabla. */
+static uint32_t man_max;   /* el indice mas alto encontrado; se ve en opmelt_info() */
+static uint32_t max_manejador(void) {
+	static const uint8_t ty[] = { IS_UNUSED, IS_CONST, IS_TMP_VAR, IS_VAR, IS_CV };
+	static const uint8_t rs[] = { IS_UNUSED, IS_TMP_VAR, IS_TMP_VAR | IS_SMART_BRANCH_JMPZ, IS_TMP_VAR | IS_SMART_BRANCH_JMPNZ };
+	static const uint32_t in[] = { MAY_BE_ANY | MAY_BE_UNDEF | MAY_BE_REF | MAY_BE_ARRAY_OF_ANY | MAY_BE_ARRAY_KEY_ANY, MAY_BE_LONG, MAY_BE_DOUBLE, MAY_BE_ARRAY | MAY_BE_ARRAY_OF_ANY | MAY_BE_ARRAY_KEY_ANY };
+	struct { zend_op o[2]; zval c[4]; } m; uint32_t max = 0;
+	memset(&m, 0, sizeof m); ZVAL_LONG(&m.c[0], 1); ZVAL_EMPTY_ARRAY(&m.c[1]); ZVAL_STR(&m.c[2], zend_string_init("opmelt", 6, 1)); ZVAL_LONG(&m.c[3], 1); Z_EXTRA(m.c[3]) = 1;
+	uint32_t cte[4], sal[2] = { sizeof(zend_op), (uint32_t) -(int32_t) sizeof(zend_op) }, num[3] = { 1, MAX_ARG_FLAG_NUM + 1, MAY_BE_ANY };
+	for (int k = 0; k < 4; k++) cte[k] = (uint32_t) ((char *) &m.c[k] - (char *) &m.o[0]);
+	for (uint32_t op = 0; op <= ZEND_VM_LAST_OPCODE; op++) for (int a = 0; a < 5; a++) for (int b = 0; b < 5; b++) {
+		int na = ty[a] == IS_CONST ? 4 : 2, nb = ty[b] == IS_CONST ? 4 : 3;
+		for (int va = 0; va < na; va++) for (int vb = 0; vb < nb; vb++) for (int r = 0; r < 4; r++) for (int x = 0; x < 2; x++) for (int s = 0; s < 5; s++) for (int i = 0; i < 65; i++) {
+			if (!i && (va || vb)) continue;                  /* sin tipos deducidos el valor de las constantes y los saltos no cuenta */
+			if (i && (r != 3 || x != 1 || s != 4)) break;   /* con tipos deducidos basta con los extras que dan el indice mas alto */
+			zend_op *o = &m.o[0]; memset(m.o, 0, sizeof m.o);
+			o->opcode = (uint8_t) op; o->op1_type = ty[a]; o->op2_type = ty[b]; o->result_type = rs[r]; o->extended_value = x ? ZEND_ISEMPTY : 0; m.o[1].op1_type = ty[s];
+			o->op1.num = ty[a] == IS_CONST ? cte[va] : sal[va]; o->op2.num = ty[b] == IS_CONST ? cte[vb] : num[vb];
+			if (i) zend_vm_set_opcode_handler_ex(o, in[(i - 1) & 3], in[((i - 1) >> 2) & 3], in[((i - 1) >> 4) & 3]); else zend_vm_set_opcode_handler(o);
+			uint32_t n = indice_manejador(o); if (n > max) max = n;
+		}
+	}
+	zend_string_release(Z_STR(m.c[2])); return max;
+}
+/* El contrato de nativo.h: tamanos con limite, cada tabla dentro de la biblioteca, puertas dentro de su seccion, funciones ordenadas con su identificador
+   dentro de la tabla, e indices de manejadores de Zend dentro de la tabla de PHP. Antes de leer nada, la propia nativo_biblioteca tiene que estar en la biblioteca. */
+static const char *tramos_de(void *d, tramos *t, const nativo_lib *l, void **lim) {
+	struct link_map *lm;
+	if (dlinfo(d, RTLD_DI_LINKMAP, &lm)) return "sin mapa de carga";
+	t->base = lm->l_addr; dl_iterate_phdr(junta_tramos, t);
+	if (!t->n) return "sin tramos cargados";
+	if (!en_lib(t, l, sizeof *l, PF_R) || !en_lib(t, lim, 2 * sizeof *lim, PF_R)) return "nativo_biblioteca o nativo_limites fuera de la biblioteca";
+	return NULL;
+}
+static const char *contrato(const tramos *tt, const nativo_lib *l, void **lim) {
+	const tramos t = *tt;
+	if (lim[1] <= lim[0] || !en_lib(&t, lim[0], (char *) lim[1] - (char *) lim[0], PF_R | PF_X)) return "seccion de puertas";
+	if (!l->n_fn || l->n_fn > (1u << 20) || !en_lib(&t, l->fn, (size_t) l->n_fn * sizeof *l->fn, PF_R)) return "tabla de funciones";
+	if (l->n_man > (1u << 16) || (l->n_man && (!en_lib(&t, l->man_idx, (size_t) l->n_man * sizeof *l->man_idx, PF_R) || !en_lib(&t, l->man, (size_t) l->n_man * sizeof *l->man, PF_R | PF_W)))) return "tabla de manejadores";
+	if (l->cuenta && !en_lib(&t, l->cuenta, (size_t) l->n_fn * NATIVO_PASO * sizeof *l->cuenta, PF_R | PF_W)) return "contadores";
+	for (uint32_t i = 0; i < l->n_fn; i++) {
+		const nativo_fn *f = &l->fn[i];
+		if (i && (f->h1 < l->fn[i - 1].h1 || (f->h1 == l->fn[i - 1].h1 && f->h2 <= l->fn[i - 1].h2))) return "funciones sin ordenar o repetidas";
+		if (f->id >= l->n_fn) return "identificador de una funcion";
+		if (!f->n || f->n > (1u << 20) || !en_lib(&t, f->entradas, (size_t) f->n * sizeof *f->entradas, PF_R) || !en_lib(&t, f->puertas, (size_t) f->n * sizeof *f->puertas, PF_R)) return "entradas o puertas de una funcion";
+		for (uint32_t k = 0; k < f->n; k++) if (f->puertas[k] < lim[0] || f->puertas[k] >= lim[1]) return "puerta fuera de su seccion";
+	}
+	if (l->n_man) { uint32_t m = man_max = max_manejador(); for (uint32_t i = 0; i < l->n_man; i++) if (l->man_idx[i] > m) return "indice de manejador fuera de la tabla de PHP"; }
+	return NULL;
+}
 static void carga(const char *ruta) {
 	const char *no = incompatible();
-	if (no) { motivo = no; return; }
-	void *d = dlopen(ruta, RTLD_NOW | RTLD_GLOBAL);
-	if (!d) { zend_error(E_CORE_WARNING, "nativo: %s", dlerror()); return; }
-	if (stat(ruta, &lib_st)) memset(&lib_st, 0, sizeof lib_st);
+	if (no) { APAGA("no se usa con %s", no); return; }
+	if (ZEND_OBSERVER_ENABLED) { APAGA("no se usa con un observador de Zend activo"); return; }
+	/* Tres versiones tienen que coincidir: la del PHP en marcha, la de los encabezados con que se compilo esta extension y la de la biblioteca. */
+	if (strcmp(php_version(), PHP_VERSION)) { APAGA("PHP en marcha %s, extension compilada para %s", php_version(), PHP_VERSION); return; }
+	int fd = abre_segura(ruta); if (fd < 0) return;
+	if (!revisa_elf(fd)) { close(fd); return; }
+	char pf[64]; snprintf(pf, sizeof pf, "/proc/self/fd/%d", fd);
+	void *d = dlopen(pf, RTLD_NOW | RTLD_GLOBAL); close(fd);
+	if (!d) { APAGA("no se pudo cargar la biblioteca: %s", dlerror()); return; }
 	snprintf(lib_ruta, sizeof lib_ruta, "%s", ruta);
-	nativo_lib *l = dlsym(d, "nativo_biblioteca");
-	if (!l || l->abi != NATIVO_ABI || strcmp(l->php, PHP_VERSION)) { zend_error(E_CORE_WARNING, "nativo: biblioteca de otra version (%s)", l ? l->php : "?"); return; }
-	if (ZEND_OBSERVER_ENABLED) { motivo = "observador activo"; return; }
+	nativo_lib *l = dlsym(d, "nativo_biblioteca"); void **lim = dlsym(d, "nativo_limites");
+	if (!l || !lim) { APAGA("a la biblioteca le falta %s", !l ? "nativo_biblioteca" : "nativo_limites"); return; }
+	tramos t = { 0 }; const char *mal = tramos_de(d, &t, l, lim); if (mal) { APAGA("tablas de la biblioteca no validas: %s", mal); return; }
+	lib_abi = l->abi; if (memchr(l->php, 0, sizeof l->php)) snprintf(lib_php, sizeof lib_php, "%s", l->php);
+	if (l->abi != NATIVO_ABI) { APAGA("biblioteca con contrato %u; esta extension usa el %d", l->abi, NATIVO_ABI); return; }
+	if (!lib_php[0] || strcmp(lib_php, php_version())) { APAGA("biblioteca para otra version de PHP (%s)", lib_php[0] ? lib_php : "?"); return; }
+	mal = contrato(&t, l, lim); if (mal) { APAGA("tablas de la biblioteca no validas: %s", mal); return; }
 	for (uint32_t i = 0; i < l->n_man; i++) {
 		zend_op o; memset(&o, 0, sizeof o);
 		o.handler = (const void *)(uintptr_t) l->man_idx[i];
 		zend_deserialize_opcode_handler(&o);
 		l->man[i] = (void *) zend_get_opcode_handler_func(&o);
 	}
-	void **lim = dlsym(d, "nativo_limites"); puertas_ini = lim[0]; puertas_fin = lim[1];
+	puertas_ini = lim[0]; puertas_fin = lim[1];
 	if (texto_grande) { struct link_map *lm; remapea_lib = true; if (!dlinfo(d, RTLD_DI_LINKMAP, &lm)) dl_iterate_phdr(a_grandes, (void *) lm->l_addr); remapea_lib = false; }
 	lib = l;
 }
@@ -351,9 +501,14 @@ static void da_internado(zval *z) {
 PHP_FUNCTION(nativo_info) {
 	ZEND_PARSE_PARAMETERS_NONE();
 	array_init(return_value);
+	add_assoc_string(return_value, "version", OPMELT_VERSION); add_assoc_string(return_value, "construccion", OPMELT_CONSTRUCCION);
+	add_assoc_string(return_value, "php", (char *) php_version());
 	add_assoc_bool(return_value, "activo", lib != NULL);
+	if (llamadas_encendida()) { zval c; array_init(&c); add_assoc_long(&c, "aciertos", (zend_long) llamadas_aciertos); add_assoc_long(&c, "nuevas", (zend_long) llamadas_nuevas); add_assoc_long(&c, "a_zend", (zend_long) llamadas_a_zend); add_assoc_zval(return_value, "cache_llamadas", &c); }
 	if (motivo) add_assoc_string(return_value, "apagado_por", motivo);
+	if (lib_sha[0]) { add_assoc_string(return_value, "biblioteca_sha256", lib_sha); add_assoc_string(return_value, "biblioteca_php", lib_php); add_assoc_long(return_value, "biblioteca_contrato", lib_abi); }
 	add_assoc_long(return_value, "funciones_en_biblioteca", lib ? lib->n_fn : 0);
+	if (man_max) add_assoc_long(return_value, "indice_manejador_max", man_max);
 	if (lib) { add_assoc_string(return_value, "biblioteca", lib_ruta); add_assoc_long(return_value, "biblioteca_fecha", lib_st.st_mtime); add_assoc_long(return_value, "biblioteca_bytes", lib_st.st_size); }
 	add_assoc_long(return_value, "bytes_en_paginas_grandes", en_grandes);
 	add_assoc_long(return_value, "bytes_compartidos_en_paginas_grandes", compartida_en_grandes);
@@ -436,50 +591,80 @@ ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(ai_es, 0, 1, _IS_BOOL, 0) ZEND_ARG_TYPE_
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(ai_dir, 0, 1, IS_ARRAY, 0) ZEND_ARG_TYPE_INFO(0, n, IS_LONG, 0) ZEND_END_ARG_INFO()
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(ai_txt, 0, 0, IS_STRING, 0) ZEND_END_ARG_INFO()
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(ai_bool, 0, 0, _IS_BOOL, 0) ZEND_END_ARG_INFO()
-static const zend_function_entry funciones[] = { PHP_FE(nativo_info, ai_info) PHP_FE(nativo_perfil, ai_info) PHP_FE(nativo_direcciones, ai_dir) PHP_FE(nativo_vuelca, ai_bool) PHP_FE(nativo_cuenta, ai_txt) PHP_FE(nativo_es_nativa, ai_es) PHP_FE_END };
+static const zend_function_entry funciones[] = { PHP_FE(nativo_info, ai_info) PHP_FALIAS(opmelt_info, nativo_info, ai_info) PHP_FE(nativo_perfil, ai_info) PHP_FE(nativo_direcciones, ai_dir) PHP_FE(nativo_vuelca, ai_bool) PHP_FE(nativo_cuenta, ai_txt) PHP_FE(nativo_es_nativa, ai_es) PHP_FE_END };
 
+/* Ajustes en php.ini (solo del sistema: los lee el proceso maestro, no cada pool). Orden: php.ini (si aparece, aunque este vacio) > variable NATIVO_* > nada. */
+PHP_INI_BEGIN()
+	PHP_INI_ENTRY("opmelt.lib", NULL, PHP_INI_SYSTEM, NULL)
+	PHP_INI_ENTRY("opmelt.paginas", NULL, PHP_INI_SYSTEM, NULL)
+	PHP_INI_ENTRY("opmelt.graba", NULL, PHP_INI_SYSTEM, NULL)
+	PHP_INI_ENTRY("opmelt.falta", NULL, PHP_INI_SYSTEM, NULL)
+	PHP_INI_ENTRY("opmelt.enlaza", NULL, PHP_INI_SYSTEM, NULL)
+	PHP_INI_ENTRY("opmelt.muestrea", NULL, PHP_INI_SYSTEM, NULL)
+	PHP_INI_ENTRY("opmelt.llamadas", NULL, PHP_INI_SYSTEM, NULL)
+	PHP_INI_ENTRY("opmelt.muestrea_us", NULL, PHP_INI_SYSTEM, NULL)
+PHP_INI_END()
+static const char *ajuste(const char *ini, const char *var) { const char *v = INI_STR(ini); return v ? v : getenv(var); }
+/* Archivos de diagnostico: sin seguir un enlace en el ultimo componente (O_NOFOLLOW; las carpetas son cosa de quien configura), de su dueno y sin
+   permisos para grupo ni otros (los procesos hijos heredan el descriptor). */
+static int abre_registro(const char *r) {
+	if (!r || !*r) return -1;
+	int fd = open(r, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600); struct stat st;   /* O_NONBLOCK: una FIFO sin lector no bloquea el arranque */
+	if (fd < 0) { zend_error(E_CORE_WARNING, "opmelt: no se pudo abrir %s: %s", r, strerror(errno)); return -1; }
+	/* lo abierto de verdad: un archivo normal, de este usuario y sin permisos para nadie mas (si ya existia, conserva los suyos) */
+	if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 077)) { close(fd); zend_error(E_CORE_WARNING, "opmelt: %s debe ser un archivo normal de este usuario, sin permisos para grupo ni otros", r); return -1; }
+	fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK); return fd;
+}
 static bool prohibidas(void) { char b[64] = ""; int f = open("/sys/kernel/mm/transparent_hugepage/enabled", O_RDONLY | O_CLOEXEC); if (f < 0) return true; ssize_t n = read(f, b, sizeof b - 1); close(f); return n <= 0 || strstr(b, "[never]"); }
 static PHP_MINIT_FUNCTION(nativo) {
+	REGISTER_INI_ENTRIES();
 	const char *cin = getenv("NATIVO_CUENTA_INTERNADO"); cuenta_internado = cin && !strcmp(cin, "1");
-	ini_graba = getenv("NATIVO_GRABA"); ini_lib = getenv("NATIVO_LIB"); ini_falta = getenv("NATIVO_FALTA");
+	ini_graba = ajuste("opmelt.graba", "NATIVO_GRABA"); ini_lib = ajuste("opmelt.lib", "NATIVO_LIB"); ini_falta = ajuste("opmelt.falta", "NATIVO_FALTA");
 	/* Para medir si cambiar la colocacion en memoria cambia la velocidad (sin biblioteca la extension no hace trabajo por peticion):
 	   NATIVO_MARCADOR=si_hace_falta solo crea el contador compartido si se pide una biblioteca (si no, uno del proceso, que se queda a cero);
 	   NATIVO_ACTIVA=si_hace_falta no deja a Zend el aviso de cada peticion cuando no hay nada que hacer en el. Por defecto, como siempre. */
 	const char *mc = getenv("NATIVO_MARCADOR"), *ac = getenv("NATIVO_ACTIVA");
 	marcador_justo = mc && !strcmp(mc, "si_hace_falta"); activa_justa = ac && !strcmp(ac, "si_hace_falta");
 	/* NATIVO_ENLAZA=no (diagnostico): carga la biblioteca y busca cada funcion como siempre, pero no enlaza ninguna; separa cargarla de ejecutarla. */
-	const char *en = getenv("NATIVO_ENLAZA"); no_enlaza = en && !strcmp(en, "no");
+	const char *en = ajuste("opmelt.enlaza", "NATIVO_ENLAZA"); no_enlaza = en && !strcmp(en, "no");
 	if (marcador_justo && !(ini_lib && *ini_lib)) marcador = &marcador_local;
 	else { marcador = mmap(NULL, sizeof *marcador, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0); if (marcador == MAP_FAILED) return FAILURE; }
-	const char *pg = getenv("NATIVO_PAGINAS"), *tx = getenv("NATIVO_TEXTO"), *oc = getenv("NATIVO_OPCACHE"); bool todas = pg && !strcmp(pg, "2m");
+	const char *pg = ajuste("opmelt.paginas", "NATIVO_PAGINAS"), *tx = getenv("NATIVO_TEXTO"), *oc = getenv("NATIVO_OPCACHE"); bool todas = pg && !strcmp(pg, "2m");
 	snprintf(pedido, sizeof pedido, "NATIVO_PAGINAS=%s NATIVO_TEXTO=%s NATIVO_OPCACHE=%s", pg ? pg : "-", tx ? tx : "-", oc ? oc : "-");
 	sin_grandes = pg && !strcmp(pg, "4k");
 	/* Con THP en «never», MADV_HUGEPAGE no sirve y copiar el codigo solo gastaria memoria; MADV_COLLAPSE de opcache no depende de ese ajuste. */
 	texto_grande = !sin_grandes && (tx ? !strcmp(tx, "2m") : todas); if (texto_grande && prohibidas()) { texto_grande = false; prohibe_texto = true; }
 	oc_colapsa = !sin_grandes && (oc ? !strcmp(oc, "2m") : todas); oc_alinea = oc_colapsa || (!sin_grandes && oc && !strcmp(oc, "alineada"));
-	if (ini_graba && *ini_graba) fd_volcado = open(ini_graba, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0666);
-	if (ini_falta && *ini_falta) fd_falta = open(ini_falta, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0666);
+	fd_volcado = abre_registro(ini_graba); fd_falta = abre_registro(ini_falta);
+	/* opmelt.llamadas=1 (experimento): cache de call_user_func(_array) con nombre de funcion global; no junto a una biblioteca nativa */
+	const char *ll = ajuste("opmelt.llamadas", "NATIVO_LLAMADAS");
+	if (ll && !strcmp(ll, "1")) { if (ini_lib && *ini_lib) zend_error(E_CORE_WARNING, "opmelt: opmelt.llamadas no se usa junto a una biblioteca nativa"); else if (!llamadas_inicia()) zend_error(E_CORE_WARNING, "opmelt: no se pudo poner la cache de llamadas"); }
+	if (!muestra_inicia(ajuste("opmelt.muestrea", "NATIVO_MUESTREA"), ajuste("opmelt.muestrea_us", "NATIVO_MUESTREA_US")) && ajuste("opmelt.muestrea", "NATIVO_MUESTREA")) zend_error(E_CORE_WARNING, "opmelt: no se pudo abrir el archivo de muestras (tiene que ser un archivo normal de este usuario, sin permisos para grupo ni otros)");
 	return SUCCESS;
 }
 static PHP_MINFO_FUNCTION(nativo) {
 	char b[64];
-	php_info_print_table_start(); php_info_print_table_row(2, "Codigo nativo", lib ? "activo" : "apagado");
+	php_info_print_table_start(); php_info_print_table_row(2, "Opmelt", OPMELT_VERSION " (" OPMELT_CONSTRUCCION ")"); php_info_print_table_row(2, "Codigo nativo", lib ? "activo" : "apagado");
+	if (motivo) php_info_print_table_row(2, "Apagado por", motivo);
 	snprintf(b, sizeof b, "%lu de %lu", marcador->enlazadas, marcador->enlazadas + marcador->sin_version); php_info_print_table_row(2, "Funciones enlazadas", b);
 	php_info_print_table_end();
+	DISPLAY_INI_ENTRIES();
 }
-static zend_module_entry nativo_module_entry = { STANDARD_MODULE_HEADER, "nativo", funciones, PHP_MINIT(nativo), NULL, NULL, NULL, PHP_MINFO(nativo), "0.1", STANDARD_MODULE_PROPERTIES };
+static PHP_MSHUTDOWN_FUNCTION(nativo) { muestra_para(); UNREGISTER_INI_ENTRIES(); return SUCCESS; }
+static PHP_RSHUTDOWN_FUNCTION(nativo) { muestra_vuelca(); return SUCCESS; }
+static zend_module_entry nativo_module_entry = { STANDARD_MODULE_HEADER, "opmelt", funciones, PHP_MINIT(nativo), PHP_MSHUTDOWN(nativo), NULL, PHP_RSHUTDOWN(nativo), PHP_MINFO(nativo), OPMELT_VERSION, STANDARD_MODULE_PROPERTIES };
 
 static int arranca(zend_extension *e) { return zend_startup_module(&nativo_module_entry); }
 /* opcache reserva su memoria despues de nuestro ultimo aviso del arranque: el tramo se libera con la primera peticion de cada proceso. */
-static void activa(void) { destapa(); engancha_internado(); }
+static void activa(void) { destapa(); engancha_internado(); muestra_activa(); llamadas_peticion(); }
 /* Con el nucleo ya en marcha: aqui existen las tablas de manejadores y aun no hay procesos hijos. */
 static zend_result (*post_previo)(void);
 static zend_result post(void) { if (texto_grande && strcmp(sapi_module.name, "cli")) dl_iterate_phdr(primero_a_grandes, NULL); if (post_previo && post_previo() == FAILURE) return FAILURE; if (ini_lib && *ini_lib) carga(ini_lib); return SUCCESS; }
 static int arranca2(zend_extension *e) {
 	int r = arranca(e); post_previo = zend_post_startup_cb; zend_post_startup_cb = post; tapa();
-	if (activa_justa && !tapon[0].p && !cuenta_internado) { e->activate = NULL; sin_activa = true; }   /* nada que destapar ni que enganchar */
+	if (activa_justa && !tapon[0].p && !cuenta_internado && !muestra_encendida() && !llamadas_encendida()) { e->activate = NULL; sin_activa = true; }   /* nada que destapar ni que enganchar */
 	return r;
 }
 
-ZEND_DLEXPORT zend_extension zend_extension_entry = { .name = "nativo", .version = "0.1", .author = "", .URL = "", .copyright = "", .startup = arranca2, .activate = activa, .op_array_persist = nativo_persiste, .resource_number = -1 };
+ZEND_DLEXPORT zend_extension zend_extension_entry = { .name = "Opmelt", .version = OPMELT_VERSION, .author = "", .URL = "https://github.com/NeloEH/opmelt", .copyright = "", .startup = arranca2, .activate = activa, .op_array_persist = nativo_persiste, .resource_number = -1 };
 ZEND_DLEXPORT zend_extension_version_info extension_version_info = { ZEND_EXTENSION_API_NO, ZEND_EXTENSION_BUILD_ID };

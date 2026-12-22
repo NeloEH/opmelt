@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # rota.py <reinicios> <vueltas> [VAR=valor ...]: separa el efecto de cada variante del efecto del servidor (puesto) en que corre.
 # Variantes (VARIANTES="P E L" por defecto): P = PHP-FPM oficial; E = con la extension, sin biblioteca; L = extension + biblioteca (LIB=, por defecto
-#   /obra/sel68g.so); C = L cargada sin enlazar ninguna funcion (NATIVO_ENLAZA=no, diagnostico); Em y Ea = E con NATIVO_MARCADOR=si_hace_falta y con NATIVO_ACTIVA=si_hace_falta (experimento de colocacion en memoria); M = extension + otra biblioteca (LIB2=), para comparar dos bibliotecas.
+#   /obra/sel68g.so); Po y Ps = P con el autoloader de Drupal optimizado y con el de siempre (OPMELT_CLASSMAP=opt|sin, pruebas/autoload-variantes.sh); K = E con la cache de llamadas por nombre (NATIVO_LLAMADAS=1); C = L cargada sin enlazar ninguna funcion (NATIVO_ENLAZA=no, diagnostico); Em y Ea = E con NATIVO_MARCADOR=si_hace_falta y con NATIVO_ACTIVA=si_hace_falta (experimento de colocacion en memoria); M = extension + otra biblioteca (LIB2=), para comparar dos bibliotecas.
 # Puestos: base (8601/8603), control (8605/8606) y nativo (8602/8604), los tres en el mismo nucleo (FIJO), JIT apagado en todos.
 # CALIBRA=1: la primera variante en los tres puestos (para ver cuanto difieren los puestos). Si no, cuadrado latino con tres variantes (a, b, c):
 #   el reinicio k usa la rotacion k % 3, (base, control, nativo) = (a, b, c), (c, a, b), (b, c, a): cada variante pasa lo mismo por cada puesto y momento.
-# Por reinicio y pagina, cociente de medianas vuelta a vuelta (como repite.py); por reinicio, media geometrica de las paginas; el resultado es
+# Por reinicio y pagina, mediana de los cocientes emparejados vuelta a vuelta (como repite.py); por reinicio, media geometrica de las paginas; el resultado es
 # la media geometrica de las tres rotaciones, con intervalo del 95 % remuestreando reinicios dentro de cada rotacion.
 # Criterios fijados antes de medir. Con P E L, para E/P: «sin sobrecoste detectable» si el intervalo contiene 1 y su extremo superior es <= 1,02;
 # «sobrecoste» si el extremo inferior es > 1; si no, «sin resolver». Con otras variantes, para cada una frente a la primera: «efecto» si el
@@ -13,6 +13,7 @@
 import json, math, os, random, statistics as st, subprocess, sys, time
 ORIG = sys.argv[:]; R, N = int(sys.argv[1]), int(sys.argv[2]); A = sys.argv[3:]; sys.argv = [sys.argv[0], '0', '0', '-'] + A
 import repite as rp
+assert not any(k.startswith('NATIVO_MUESTREA') for k in os.environ), 'el muestreador tiene que estar apagado al medir'
 import variantes as va
 from variantes import E, CAL, V, ROT, PUESTOS
 crudo = va.cabecera(); crudo['orden'] = ORIG
@@ -49,8 +50,11 @@ else:
     ver = []
     for a, b in ((V[1], V[0]), (V[2], V[0]), (V[2], V[1])):
         d = [(r, cociente(v, T, a, b)) for r, v, T in res]; t, lo, hi = estima(d)
-        print(f'{a + "/" + b:24}' + ''.join(f'{estima(d, p)[0]:>22}' for p in [None] + [c[0] for c in rp.casos]))
+        print(f'{a + "/" + b:24}' + ''.join(f'{t if p is None else estima(d, p)[0]:>22}' for p in [None] + [c[0] for c in rp.casos]))   # TODAS: el mismo remuestreo que el veredicto
         if V == ['P', 'E', 'L'] and (a, b) == ('E', 'P'): ver.append(f'E/P: ' + ('sin sobrecoste detectable' if lo <= 1 <= hi and hi <= 1.02 else 'sobrecoste' if lo > 1 else 'sin resolver') + f' [{lo:.5f}-{hi:.5f}]')
+        elif V[:2] == ['Ps', 'Po'] and (a, b) == ('Po', 'Ps'): ver.append('Po/Ps: ' + ('ahorra (extremo superior < 0,99)' if hi < 0.99 else 'no llega a 0,99') + f' [{lo:.5f}-{hi:.5f}]')   # autoloader optimizado
+        elif V == ['P', 'E', 'K'] and (a, b) == ('K', 'P'): ver.append('K/P: ' + ('ahorra (extremo superior < 0,99)' if hi < 0.99 else 'no llega a 0,99') + f' [{lo:.5f}-{hi:.5f}]')
+        elif V == ['P', 'E', 'K'] and (a, b) == ('K', 'E'): ver.append('K/E (efecto de la cache sola): ' + ('efecto' if not lo <= 1 <= hi else 'sin efecto detectable') + f' [{lo:.5f}-{hi:.5f}]' + (('; Drupal, margen K/E <= 1,01: ' + ('cumple' if hi <= 1.01 else 'no cumple')) if all(c[1] == 0 for c in rp.casos) else ''))
         elif V != ['P', 'E', 'L']: ver.append(f'{a}/{b}: ' + ('sin efecto detectable' if lo <= 1 <= hi else 'efecto') + f' [{lo:.5f}-{hi:.5f}]' + (('; margen M/L <= 1,01: ' + ('cumple' if hi <= 1.01 else 'no cumple')) if (a, b) == ('M', 'L') else ''))
     for a, b in (('control', 'base'), ('nativo', 'base')):   # efecto de puesto, con las variantes equilibradas entre puestos
         d = [(r, cociente(v, T, a, b, True)) for r, v, T in res]

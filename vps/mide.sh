@@ -20,7 +20,7 @@ cd /trabajo/pruebas
 O=/trabajo/vps/resultados-$(date +%Y%m%d-%H%M%S)-$$; mkdir -p "$O"; export O
 echo interrumpida > "$O/ESTADO"; exec > >(tee "$O/mide.log") 2>&1
 if [ "${1:-}" = rapido ]; then export RC=3 RL=3 NV=2 NC=2 RM=1 RA=1 REC=RECORRIDO=1; else export RC=9 RL=18 NV=8 NC=10 RM=4 RA=8 REC=RECORRIDO=0; fi
-export B=/obra/vps68.so U=/trabajo/vps/uso-68.txt X="-d opcache.jit=disable -d zend_extension=/obra/ext/modules/nativo.so"
+export B=/obra/vps68.so U=/trabajo/vps/uso-68.txt X="-d opcache.jit=disable -d zend_extension=/obra/ext/modules/opmelt.so"
 # «m»: M (la misma biblioteca compilada con NATIVO_CFLAGS=-O3, en /obra/vps68-o3.so) frente a L (/obra/vps68.so): procesador (E L M), memoria y arranque
 if [ "${1:-}" = m ]; then   # mide.sh m <carpeta de la pasada completa>: L debe ser exactamente la biblioteca que se midio alli
 	P=${2:-}; [ -f "$P/binarios.txt" ] && [ "$(cat "$P/ESTADO")" = completa ] || { echo "uso: mide.sh m <carpeta de una pasada completa>"; exit 1; }; export P L1=$B B=/obra/vps68-o3.so NATIVO_CFLAGS=-O3; fi
@@ -46,7 +46,7 @@ contadores() { python3 contadores.py 0 0 PRUEBA=1 | tee "$O/pmu.txt"; s=$?   # 3
 biblioteca() { [ -s /obra/web.vol ] || bash /trabajo/pruebas/graba-sitios.sh
 	# procedencia: uso, grabacion, extension, generador, opciones de compilacion y herramientas; cada parte se calcula y se comprueba por separado
 	suma() { local h; h=$("$@" | sha256sum) || return 1; h=${h:0:64}; [ ${#h} = 64 ] || return 1; echo "$h"; }
-	o=""; for parte in "cat $U" "cat /obra/web.vol" "cat /obra/ext/modules/nativo.so" "cat /trabajo/recomp/genera-pgo.sh /trabajo/recomp/rt.c /trabajo/recomp/rt.h /trabajo/recomp/Cargo.toml /trabajo/recomp/src/*.rs" \
+	o=""; for parte in "cat $U" "cat /obra/web.vol" "cat /obra/ext/modules/opmelt.so" "cat /trabajo/recomp/genera-pgo.sh /trabajo/recomp/rt.c /trabajo/recomp/rt.h /trabajo/recomp/Cargo.toml /trabajo/recomp/src/*.rs" \
 		"echo NATIVO_CFLAGS=${NATIVO_CFLAGS-} SEGUIDAS=${SEGUIDAS-} TROZO=${TROZO-}" "gcc --version" "rustc --version"; do
 		h=$(suma bash -o pipefail -c "$parte") || { echo "no se pudo calcular la procedencia ($parte)"; return 1; }; o="$o $h"; done
 	if [ ! -f "$B" ] || [ "$(cat "$B.origen" 2>/dev/null)" != "$o" ]; then rm -f "$B" "$B.origen"; bash /trabajo/recomp/genera-pgo.sh /obra/web.vol "$B" "$U" 800 || return 1; echo "$o" > "$B.origen"; fi
@@ -73,7 +73,7 @@ cpu() { python3 rota.py $RC $NV CALIBRA=1 LIB=$B $REC GUARDA=$O/rota-calibra.jso
 hardware() { python3 contadores.py $RL $NC LIB=$B $REC "$(tail -1 "$O/pmu.txt")" GUARDA=$O/contadores.json | grep -v "^reinicio" | tee "$O/contadores.txt"; }
 memoria() { python3 memoria.py $RM 10 vps68 "JIT_OPC=$X" GUARDA=$O/memoria.json | grep -v "^reinicio" | tee "$O/memoria.txt" &&
 	python3 arranque.py $RA "JIT_OPC=$X" GUARDA=$O/arranque.json | grep -v "^reinicio" | tee "$O/arranque.txt"; }
-binarios() { sha256sum /obra/ext/modules/nativo.so "$B" ${L1:+"$L1"} "$U" /obra/web.vol "$(command -v php-fpm)" /trabajo/docker/sirve.sh > "$O/binarios.txt" || return 1; echo "origen de $B: $(cat "$B.origen")" >> "$O/binarios.txt"; [ -z "${L1:-}" ] || echo "origen de $L1: $(cat "$L1.origen")" >> "$O/binarios.txt"; }
+binarios() { sha256sum /obra/ext/modules/opmelt.so "$B" ${L1:+"$L1"} "$U" /obra/web.vol "$(command -v php-fpm)" /trabajo/docker/sirve.sh > "$O/binarios.txt" || return 1; echo "origen de $B: $(cat "$B.origen")" >> "$O/binarios.txt"; [ -z "${L1:-}" ] || echo "origen de $L1: $(cat "$L1.origen")" >> "$O/binarios.txt"; }
 comprueba_l() {   # sin reconstruir: misma suma y misma procedencia que en la pasada completa, y carga con 68 funciones que enlazan
 	[ "$(sha256sum "$L1")" = "$(grep "  $L1\$" "$P/binarios.txt")" ] || { echo "$L1 no es la biblioteca medida en $P"; return 1; }
 	[ "origen de $L1: $(cat "$L1.origen")" = "$(grep "^origen de $L1:" "$P/binarios.txt")" ] || { echo "$L1 no tiene la procedencia de $P"; return 1; }
@@ -95,7 +95,7 @@ if [ "${1:-}" = fallos ]; then   # cada uno de estos pasos debe salir como FALLO
 fi
 
 if [ "${1:-}" = c ]; then   # diagnostico: E, C (L cargada sin enlazar, NATIVO_ENLAZA=no) y L; recompila la extension (trae el interruptor) y con ella L
-	paso extension 10m 'cp /trabajo/ext/* /obra/ext/ && cd /obra/ext && make > /dev/null && sha256sum modules/nativo.so'  || exit 1
+	paso extension 10m 'cp /trabajo/ext/* /obra/ext/ && cd /obra/ext && { grep -qs opmelt.la Makefile || { phpize && ./configure; } > /dev/null; } && make > /dev/null && sha256sum modules/opmelt.so'  || exit 1
 	paso maquina 2m maquina
 	paso biblioteca 2h biblioteca || exit 1
 	paso igualdad 1h igualdad || exit 1
