@@ -32,7 +32,7 @@
 #include <x86intrin.h>
 #include <elf.h>
 
-#define OPMELT_VERSION "0.2.6"
+#define OPMELT_VERSION "0.3.0"
 #ifndef OPMELT_CONSTRUCCION
 # define OPMELT_CONSTRUCCION "local"   /* el instalador pone una marca propia para reconocer la construccion recien cargada */
 #endif
@@ -49,7 +49,7 @@
 # error "Opmelt necesita la maquina virtual hibrida de Zend (PHP compilado con gcc)"
 #endif
 
-typedef struct { uint64_t enlazadas, sin_version, op_enlazados, op_sin, sin_enlazar; } nativo_marcador;
+typedef struct { uint64_t enlazadas, sin_version, op_enlazados, op_sin, sin_enlazar, colapsos_hechos, colapsos_fallidos, colapsos_sin_memoria, colapso_us, colapso_us_max, colapso_errno; uintptr_t oc_hecho; } nativo_marcador;
 static nativo_marcador *marcador, marcador_local;
 static bool marcador_justo, activa_justa, sin_activa, no_enlaza;
 static const nativo_lib *lib;
@@ -211,26 +211,37 @@ static bool ya_enlazado(const zend_op_array *oa) {
 #define GRANDE (2ul << 20)
 static bool sin_grandes;
 /* Apagadas por defecto: en las pruebas subian unos 8-9 MB de PSS sin un ahorro de CPU estable. NATIVO_TEXTO=2m pasa el codigo de PHP y de la biblioteca a
-   paginas de 2 MB; NATIVO_OPCACHE=2m reserva un hueco alineado y pasa ahi la memoria de opcache, y =alineada solo reserva el hueco. NATIVO_PAGINAS=2m enciende
-   las dos si no se dice otra cosa; NATIVO_PAGINAS=4k las apaga y manda sobre ambas. */
+   paginas de 2 MB; NATIVO_OPCACHE=2m reserva un hueco alineado y pasa ahi la memoria de opcache, y =alineada solo reserva el hueco. opmelt.paginas=2m enciende
+   las dos si no se dice otra cosa, =texto solo el codigo y =opcache solo la memoria de opcache; =4k (o un valor que no entiende) las apaga. Con opmelt.paginas puesto,
+   NATIVO_TEXTO y NATIVO_OPCACHE no cuentan. */
 static bool texto_grande, oc_alinea, oc_colapsa;
 static size_t compartida_en_grandes, fallos_colapso;
 static bool texto_fallo, prohibe_texto; static char pedido[64];
 static void agranda_compartida(const void *p) {
-	static uintptr_t ini, fin, hecho;
-	if (!oc_colapsa || (hecho && (uintptr_t) p < hecho && (uintptr_t) p >= ini)) return;
-	if (!hecho || (uintptr_t) p < ini || (uintptr_t) p >= fin) {
-		FILE *f = fopen("/proc/self/maps", "r"); char l[512]; ini = fin = 0; if (!f) { oc_colapsa = false; return; }
+	static uintptr_t ini, fin; static int lecturas;
+	if (!oc_colapsa) return;
+	if (!fin) {   /* el tramo compartido de opcache que contiene p (la misma direccion en todos los procesos); unas pocas lecturas por proceso como mucho */
+		if (lecturas++ >= 8) return;
+		FILE *f = fopen("/proc/self/maps", "r"); char l[512]; if (!f) return;
 		while (fgets(l, sizeof l, f)) { unsigned long a, b; char per[5]; if (sscanf(l, "%lx-%lx %4s", &a, &b, per) == 3 && (uintptr_t) p >= a && (uintptr_t) p < b) { if (per[3] == 's') { ini = (a + GRANDE - 1) & ~(GRANDE - 1); fin = b & ~(GRANDE - 1); } break; } }
-		fclose(f); hecho = ini; if (fin <= ini) { oc_colapsa = false; return; }
+		fclose(f); if (fin <= ini) { ini = fin = 0; return; }
 	}
-	/* Solo bloques ya llenos, y pocos por llamada: se hace con el bloqueo de opcache tomado. */
+	if ((uintptr_t) p < ini || (uintptr_t) p >= fin) return;   /* fuera de la memoria compartida (o en su ultimo trozo, menor de 2 MB): nada que hacer */
+	/* Lo ya juntado lo lleva el contador compartido, para que cada bloque se pida una vez en todo el servidor y no una por trabajador. Solo bloques ya
+	   llenos, y pocos por llamada: se hace con el bloqueo de opcache tomado (un proceso cada vez). Un bloque que falla por falta de memoria pasajera se
+	   reintenta en las siguientes llamadas; tras 32 fallos de esos en un proceso, se deja en paginas de 4 KB para siempre (no se vuelve a pedir). */
+	uintptr_t hecho = __atomic_load_n(&marcador->oc_hecho, __ATOMIC_RELAXED); if (hecho < ini || hecho > fin) hecho = ini;
 	static int fallos;
 	for (int i = 0; i < 4 && hecho < fin && hecho + GRANDE <= (uintptr_t) p; i++) {
-		if (!madvise((void *) hecho, GRANDE, MADV_COLLAPSE)) compartida_en_grandes += GRANDE;
-		else { fallos_colapso++; if ((errno == ENOMEM || errno == EAGAIN || errno == EBUSY) && ++fallos < 32) return; } /* falta de memoria pasajera: se reintenta en la siguiente */
+		struct timespec t0, t1; clock_gettime(CLOCK_MONOTONIC, &t0); int r = madvise((void *) hecho, GRANDE, MADV_COLLAPSE), e = errno; clock_gettime(CLOCK_MONOTONIC, &t1);
+		uint64_t us = (uint64_t) (t1.tv_sec - t0.tv_sec) * 1000000 + (t1.tv_nsec - t0.tv_nsec) / 1000, m = __atomic_load_n(&marcador->colapso_us_max, __ATOMIC_RELAXED);   /* entre todos los procesos del servidor */
+		__atomic_add_fetch(&marcador->colapso_us, us, __ATOMIC_RELAXED); while (us > m && !__atomic_compare_exchange_n(&marcador->colapso_us_max, &m, us, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
+		if (!r) { compartida_en_grandes += GRANDE; __atomic_add_fetch(&marcador->colapsos_hechos, 1, __ATOMIC_RELAXED); }
+		else { fallos_colapso++; __atomic_add_fetch(&marcador->colapsos_fallidos, 1, __ATOMIC_RELAXED); __atomic_store_n(&marcador->colapso_errno, (uint64_t) e, __ATOMIC_RELAXED);
+			if (e == ENOMEM || e == EAGAIN || e == EBUSY) { __atomic_add_fetch(&marcador->colapsos_sin_memoria, 1, __ATOMIC_RELAXED); if (++fallos < 32) break; } } /* falta de memoria pasajera: se reintenta en la siguiente */
 		hecho += GRANDE; /* hecha; o vacia o nucleo antiguo, y se queda en paginas de 4 KB */
 	}
+	__atomic_store_n(&marcador->oc_hecho, hecho, __ATOMIC_RELAXED);
 }
 /* Las paginas grandes exigen una direccion multiplo de 2 MB, y opcache acepta la que le den entre 1 y 2 GB. Mientras arranca se ocupa todo ese tramo salvo un hueco alineado, para que caiga ahi.
    El hueco va en una posicion al azar en cada arranque, para no dejar la memoria de opcache siempre en la misma direccion (ASLR). */
@@ -498,6 +509,12 @@ static void da_internado(zval *z) {
 	static const char *const nv[2] = { "proceso", "peticion" };
 	for (int v = 0; v < 2; v++) { zval a; array_init(&a); for (int i = 0; i < N_CACHE; i++) { zval e; array_init(&e); add_assoc_long(&e, "aciertos", ci.acierto[v][i]); add_assoc_long(&e, "ciclos", ci.ciclos_acierto[v][i]); add_index_zval(&a, tam_cache[i], &e); } add_assoc_zval(z, nv[v], &a); }
 }
+/* Ajustes en php.ini o con -d (solo del sistema: los lee el proceso maestro, no cada pool). Orden: php.ini (si aparece, aunque este vacio) > variable NATIVO_* > nada.
+   Se leen de la configuracion sin registrarlos como entradas INI: WordPress guarda ini_get_all() en cada peticion y cada entrada le sumaba unos 490 bytes
+   de pico. Se ven en phpinfo() y en opmelt_info(); ini_get() no los devuelve. */
+static const char *const nombres[] = { "opmelt.lib", "opmelt.paginas", "opmelt.graba", "opmelt.falta", "opmelt.enlaza", "opmelt.muestrea", "opmelt.muestrea_us", "opmelt.llamadas" };
+static const char *dado(const char *ini) { zval *v = cfg_get_entry(ini, strlen(ini)); return v && Z_TYPE_P(v) == IS_STRING ? Z_STRVAL_P(v) : NULL; }
+static const char *ajuste(const char *ini, const char *var) { const char *v = dado(ini); return v ? v : getenv(var); }
 PHP_FUNCTION(nativo_info) {
 	ZEND_PARSE_PARAMETERS_NONE();
 	array_init(return_value);
@@ -533,6 +550,8 @@ PHP_FUNCTION(nativo_info) {
 	if (prohibe_texto) add_assoc_bool(return_value, "texto_prohibido_por_el_sistema", 1);
 	if (texto_fallo) add_assoc_bool(return_value, "texto_fallo", 1);
 	add_assoc_long(return_value, "opcache_bytes_en_2m", oc_2m); add_assoc_long(return_value, "fallos_colapso", fallos_colapso);
+	if (oc_colapsa || marcador->colapsos_hechos || marcador->colapsos_fallidos) { add_assoc_long(return_value, "colapsos_hechos", marcador->colapsos_hechos); add_assoc_long(return_value, "colapsos_fallidos", marcador->colapsos_fallidos);
+		add_assoc_long(return_value, "colapso_us_total", marcador->colapso_us); add_assoc_long(return_value, "colapso_us_max", marcador->colapso_us_max); add_assoc_long(return_value, "colapso_ultimo_errno", marcador->colapso_errno); add_assoc_long(return_value, "colapsos_sin_memoria", marcador->colapsos_sin_memoria); }   /* de todos los procesos del servidor */
 	if (cuenta_internado) { zval z; da_internado(&z); add_assoc_zval(return_value, "internado", &z); }
 	add_assoc_string(return_value, "marcador", marcador == &marcador_local ? "del_proceso" : "compartido"); add_assoc_bool(return_value, "aviso_por_peticion", !sin_activa);
 	add_assoc_long(return_value, "enlazadas", marcador->enlazadas);
@@ -593,18 +612,6 @@ ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(ai_txt, 0, 0, IS_STRING, 0) ZEND_END_ARG
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(ai_bool, 0, 0, _IS_BOOL, 0) ZEND_END_ARG_INFO()
 static const zend_function_entry funciones[] = { PHP_FE(nativo_info, ai_info) PHP_FALIAS(opmelt_info, nativo_info, ai_info) PHP_FE(nativo_perfil, ai_info) PHP_FE(nativo_direcciones, ai_dir) PHP_FE(nativo_vuelca, ai_bool) PHP_FE(nativo_cuenta, ai_txt) PHP_FE(nativo_es_nativa, ai_es) PHP_FE_END };
 
-/* Ajustes en php.ini (solo del sistema: los lee el proceso maestro, no cada pool). Orden: php.ini (si aparece, aunque este vacio) > variable NATIVO_* > nada. */
-PHP_INI_BEGIN()
-	PHP_INI_ENTRY("opmelt.lib", NULL, PHP_INI_SYSTEM, NULL)
-	PHP_INI_ENTRY("opmelt.paginas", NULL, PHP_INI_SYSTEM, NULL)
-	PHP_INI_ENTRY("opmelt.graba", NULL, PHP_INI_SYSTEM, NULL)
-	PHP_INI_ENTRY("opmelt.falta", NULL, PHP_INI_SYSTEM, NULL)
-	PHP_INI_ENTRY("opmelt.enlaza", NULL, PHP_INI_SYSTEM, NULL)
-	PHP_INI_ENTRY("opmelt.muestrea", NULL, PHP_INI_SYSTEM, NULL)
-	PHP_INI_ENTRY("opmelt.llamadas", NULL, PHP_INI_SYSTEM, NULL)
-	PHP_INI_ENTRY("opmelt.muestrea_us", NULL, PHP_INI_SYSTEM, NULL)
-PHP_INI_END()
-static const char *ajuste(const char *ini, const char *var) { const char *v = INI_STR(ini); return v ? v : getenv(var); }
 /* Archivos de diagnostico: sin seguir un enlace en el ultimo componente (O_NOFOLLOW; las carpetas son cosa de quien configura), de su dueno y sin
    permisos para grupo ni otros (los procesos hijos heredan el descriptor). */
 static int abre_registro(const char *r) {
@@ -617,7 +624,6 @@ static int abre_registro(const char *r) {
 }
 static bool prohibidas(void) { char b[64] = ""; int f = open("/sys/kernel/mm/transparent_hugepage/enabled", O_RDONLY | O_CLOEXEC); if (f < 0) return true; ssize_t n = read(f, b, sizeof b - 1); close(f); return n <= 0 || strstr(b, "[never]"); }
 static PHP_MINIT_FUNCTION(nativo) {
-	REGISTER_INI_ENTRIES();
 	const char *cin = getenv("NATIVO_CUENTA_INTERNADO"); cuenta_internado = cin && !strcmp(cin, "1");
 	ini_graba = ajuste("opmelt.graba", "NATIVO_GRABA"); ini_lib = ajuste("opmelt.lib", "NATIVO_LIB"); ini_falta = ajuste("opmelt.falta", "NATIVO_FALTA");
 	/* Para medir si cambiar la colocacion en memoria cambia la velocidad (sin biblioteca la extension no hace trabajo por peticion):
@@ -627,14 +633,18 @@ static PHP_MINIT_FUNCTION(nativo) {
 	marcador_justo = mc && !strcmp(mc, "si_hace_falta"); activa_justa = ac && !strcmp(ac, "si_hace_falta");
 	/* NATIVO_ENLAZA=no (diagnostico): carga la biblioteca y busca cada funcion como siempre, pero no enlaza ninguna; separa cargarla de ejecutarla. */
 	const char *en = ajuste("opmelt.enlaza", "NATIVO_ENLAZA"); no_enlaza = en && !strcmp(en, "no");
-	if (marcador_justo && !(ini_lib && *ini_lib)) marcador = &marcador_local;
-	else { marcador = mmap(NULL, sizeof *marcador, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0); if (marcador == MAP_FAILED) return FAILURE; }
-	const char *pg = ajuste("opmelt.paginas", "NATIVO_PAGINAS"), *tx = getenv("NATIVO_TEXTO"), *oc = getenv("NATIVO_OPCACHE"); bool todas = pg && !strcmp(pg, "2m");
+	const char *pgi = dado("opmelt.paginas"), *pg = pgi ? pgi : getenv("NATIVO_PAGINAS"), *tx = getenv("NATIVO_TEXTO"), *oc = getenv("NATIVO_OPCACHE"); bool todas = pg && !strcmp(pg, "2m"), solo_texto = pg && !strcmp(pg, "texto"), solo_oc = pg && !strcmp(pg, "opcache");
+	bool raro = pg && *pg && !todas && !solo_texto && !solo_oc && strcmp(pg, "4k");
+	if (raro) zend_error(E_CORE_WARNING, "opmelt: opmelt.paginas=%s no se entiende (2m, texto, opcache o 4k): se queda en paginas de 4 KB", pg);
+	if (pgi) tx = oc = NULL;   /* opmelt.paginas, aunque este vacio, decide solo; con NATIVO_PAGINAS (entorno), NATIVO_TEXTO y NATIVO_OPCACHE mandan sobre el, como antes */
 	snprintf(pedido, sizeof pedido, "NATIVO_PAGINAS=%s NATIVO_TEXTO=%s NATIVO_OPCACHE=%s", pg ? pg : "-", tx ? tx : "-", oc ? oc : "-");
-	sin_grandes = pg && !strcmp(pg, "4k");
+	sin_grandes = (raro || (pg && !strcmp(pg, "4k"))) && !tx && !oc;
 	/* Con THP en «never», MADV_HUGEPAGE no sirve y copiar el codigo solo gastaria memoria; MADV_COLLAPSE de opcache no depende de ese ajuste. */
-	texto_grande = !sin_grandes && (tx ? !strcmp(tx, "2m") : todas); if (texto_grande && prohibidas()) { texto_grande = false; prohibe_texto = true; }
-	oc_colapsa = !sin_grandes && (oc ? !strcmp(oc, "2m") : todas); oc_alinea = oc_colapsa || (!sin_grandes && oc && !strcmp(oc, "alineada"));
+	texto_grande = !sin_grandes && (tx ? !strcmp(tx, "2m") : todas || solo_texto); if (texto_grande && prohibidas()) { texto_grande = false; prohibe_texto = true; }
+	oc_colapsa = !sin_grandes && (oc ? !strcmp(oc, "2m") : todas || solo_oc); oc_alinea = oc_colapsa || (!sin_grandes && oc && !strcmp(oc, "alineada"));
+	/* con colapsos, el contador es siempre compartido: lleva lo ya juntado de la memoria de opcache para todos los procesos */
+	if (marcador_justo && !(ini_lib && *ini_lib) && !oc_colapsa) marcador = &marcador_local;
+	else { marcador = mmap(NULL, sizeof *marcador, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0); if (marcador == MAP_FAILED) return FAILURE; }
 	fd_volcado = abre_registro(ini_graba); fd_falta = abre_registro(ini_falta);
 	/* opmelt.llamadas=1 (experimento): cache de call_user_func(_array) con nombre de funcion global; no junto a una biblioteca nativa */
 	const char *ll = ajuste("opmelt.llamadas", "NATIVO_LLAMADAS");
@@ -648,9 +658,11 @@ static PHP_MINFO_FUNCTION(nativo) {
 	if (motivo) php_info_print_table_row(2, "Apagado por", motivo);
 	snprintf(b, sizeof b, "%lu de %lu", marcador->enlazadas, marcador->enlazadas + marcador->sin_version); php_info_print_table_row(2, "Funciones enlazadas", b);
 	php_info_print_table_end();
-	DISPLAY_INI_ENTRIES();
+	php_info_print_table_start(); php_info_print_table_header(2, "Ajuste (php.ini)", "Valor");
+	for (size_t i = 0; i < sizeof nombres / sizeof *nombres; i++) { const char *v = dado(nombres[i]); php_info_print_table_row(2, nombres[i], v ? (*v ? v : "(vacio)") : "(sin valor)"); }
+	php_info_print_table_end();
 }
-static PHP_MSHUTDOWN_FUNCTION(nativo) { muestra_para(); UNREGISTER_INI_ENTRIES(); return SUCCESS; }
+static PHP_MSHUTDOWN_FUNCTION(nativo) { muestra_para(); return SUCCESS; }
 static PHP_RSHUTDOWN_FUNCTION(nativo) { muestra_vuelca(); return SUCCESS; }
 static zend_module_entry nativo_module_entry = { STANDARD_MODULE_HEADER, "opmelt", funciones, PHP_MINIT(nativo), PHP_MSHUTDOWN(nativo), NULL, PHP_RSHUTDOWN(nativo), PHP_MINFO(nativo), OPMELT_VERSION, STANDARD_MODULE_PROPERTIES };
 

@@ -21,12 +21,25 @@ make prof-clean >/dev/null 2>&1 || true; find . -name '*.gcda' -delete
 make -j12 sapi/fpm/php-fpm PROF_FLAGS=-fprofile-generate > $M/$N-1.log 2>&1 || { tail -5 $M/$N-1.log | cut -c1-300; exit 1; }
 if [ -n "$LIB" ]; then FPM_NATIVO=$D/sapi/fpm/php-fpm; S=nativo; M1=8602; else FPM_BASE=$D/sapi/fpm/php-fpm; S=base; M1=8601; fi; export FPM_NATIVO FPM_BASE
 USUARIO=root HIJOS=1 bash /trabajo/docker/sirve.sh nativo 2>/dev/null; sleep 3
-for k in 1 2 3 4; do mariadb --skip-ssl -hdb -uroot -plocal drupal -e 'truncate cache_page;truncate cache_dynamic_page_cache;truncate cache_render;'; while read p r; do curl -s -o /dev/null -w '%{http_code} ' "localhost:$((p+M1-8601))$r"; done < ${ENTRENA:-/trabajo/pruebas/rutas.txt}; echo; done
+# cada respuesta del entrenamiento queda en <nombre>-entrena.txt (vuelta, puerto, ruta, codigo HTTP, salida de curl, destino de la redireccion o -). Se para si curl falla (tambien a mitad
+# del cuerpo), si hay un 5xx, si una ruta cambia de codigo entre vueltas o si falta alguna respuesta (que cada codigo sea el del PHP oficial lo
+# comprueba quien usa el motor: compararlas con pruebas/compara.py, que no sigue las redirecciones)
+for k in 1 2 3 4; do mariadb --skip-ssl -hdb -uroot -plocal drupal -e 'truncate cache_page;truncate cache_dynamic_page_cache;truncate cache_render;'; while read p r; do c=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "localhost:$((p+M1-8601))$r") && x=0 || x=$?; u=${c#* }; echo "$k $p $r ${c%% *} $x ${u:--}" | sed 's/localhost:86[0-9][0-9]/HOST/'; done < ${ENTRENA:-/trabajo/pruebas/rutas.txt}; done > $M/$N-entrena.txt
+awk '{print $4}' $M/$N-entrena.txt | sort | uniq -c | tr '\n' ' '; echo
+awk -v n=$((4 * $(grep -c . ${ENTRENA:-/trabajo/pruebas/rutas.txt}))) '$5 != 0 || $4 == "000" || $4 >= 500 {m=1; print "entrenamiento: fallo en", $0}
+	{ if (($2 " " $3) in c && c[$2 " " $3] != $4) {m=1; print "entrenamiento: codigo distinto entre vueltas en", $0}; c[$2 " " $3] = $4 } END {if (NR != n) {m=1; print "entrenamiento:", NR, "respuestas de", n}; exit m}' $M/$N-entrena.txt || { kill $(cat /run/$S.pid) 2>/dev/null; exit 1; }
 h=$(cat /run/$S.pid); t=$(cat /proc/$h/task/$h/children | tr -d ' ')
 # El hijo termina sin escribir sus contadores: se los pedimos con gdb, y se guardan aparte para que el proceso padre no los mezcle.
-find . -name '*.gcda' -delete; gdb -p $t -batch -ex 'call (void)__gcov_dump()' >/tmp/gdb.txt 2>&1 || true
+find . -name '*.gcda' -delete; gdb -p $t -batch -ex 'call (void)__gcov_dump()' >/tmp/gdb.txt 2>&1 && gx=0 || gx=$?
 find . -name '*.gcda' | tar cf /tmp/gcda.tar -T -; kill -9 $h $t; sleep 1; cp /tmp/gcda.tar perfil.tar; tar xf perfil.tar
-gcov-dump $(find Zend -name '*zend_hash.gcda' | head -1) | grep SUMMARY; echo "perfiles: $(find . -name '*.gcda' | wc -l)"
+cp /tmp/gdb.txt $M/$N-gdb.txt
+# el perfil tiene que estar completo y con actividad: gdb sin errores, un .gcda por cada objeto compilado con contadores (los que llaman a __gcov_init;
+# libtool compila cada uno dos veces, dentro y fuera de .libs, y se cuenta una; la lista queda en <nombre>-perfiles.txt) y zend_hash con sum_max > 0
+r=$(gcov-dump $(find Zend -name '*zend_hash.gcda' | head -1) | grep SUMMARY); echo "$r"
+find . -name '*.o' | while read -r o; do nm "$o" 2>/dev/null | grep -q ' U __gcov_init$' && echo "${o%.o}.gcda"; done | sed 's#/\.libs/#/#' | sort -u > /tmp/esperados.txt; find . -name '*.gcda' | sed 's#/\.libs/#/#' | sort -u > /tmp/hechos.txt
+{ echo "esperados $(wc -l < /tmp/esperados.txt), hechos $(wc -l < /tmp/hechos.txt)"; echo "faltan:"; comm -23 /tmp/esperados.txt /tmp/hechos.txt; echo "sobran:"; comm -13 /tmp/esperados.txt /tmp/hechos.txt; } > $M/$N-perfiles.txt; head -1 $M/$N-perfiles.txt
+[ $gx = 0 ] && ! grep -qiE "error|cannot|no symbol" $M/$N-gdb.txt || { echo "perfil: gdb fallo ($gx)"; cat $M/$N-gdb.txt; exit 1; }
+[ -s /tmp/esperados.txt ] && [ -z "$(comm -23 /tmp/esperados.txt /tmp/hechos.txt)" ] && echo "$r" | grep -qE "sum_max=[1-9]" || { echo "perfil incompleto o sin actividad"; cat $M/$N-perfiles.txt; exit 1; }
 fi
 find . -name "*.gcda" -delete; tar xf perfil.tar
 make prof-clean >/dev/null 2>&1 || true

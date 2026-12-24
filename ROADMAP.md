@@ -1,6 +1,6 @@
 # Roadmap
 
-What could still make Drupal and WordPress pages use less CPU, after 0.2.5. Each item has a ceiling (the share of the work it touches, from profiles and simulation) and a probable gain in measured time. The two are different: in 0.2.x, cutting instructions often saved no time, because the pages wait on memory, not on computation. Gains do not add up. Nothing is kept unless it beats the noise of `pruebas/repite.py` (about ±3%) with results identical to PHP.
+What could still make Drupal and WordPress pages use less CPU, after 0.3.0. Only general work is planned: things that help any PHP application, not code written for WordPress or Drupal. Those two are the test sites. Each item has a ceiling (the share of the work it touches, from profiles and simulation) and a probable gain in measured time. The two are different: in 0.2.x, cutting instructions often saved no time, because the pages wait on memory, not on computation. Gains do not add up. Nothing is kept unless it beats the noise of `pruebas/repite.py` (about ±3%) with results identical to PHP.
 
 ## Where the time goes
 
@@ -25,6 +25,18 @@ Drupal login page, tuned engine, one request (callgrind): 64.6 M instructions.
 | 8 | Native code only for hot regions | 21–33%, loose | 0–2% | 66 whole functions gave 0.995; regions not tried. |
 | 9 | Memory allocator locality | 4–6% | 0–0.7% | Not started. |
 
+## How far it can go (24 December)
+
+CPU saved on the pages measured here, against stock PHP with the same settings and Composer's optimised class map, on the Linux VPS:
+
+| | WordPress | Drupal |
+|---|---:|---:|
+| The extension alone, default settings | 0% | 0% |
+| The extension with 2 MB pages, stock PHP-FPM (three runs) | 2–4% | 4–5% |
+| Tuned engine alone (PGO and LTO) | 4.7% | 6.1% |
+
+The tuned engine and 2 MB pages have not been measured together on the VPS without other changes, so no total is given. A persistent object cache (APCu or Redis) would save far more, but it changes what runs, so it is outside "identical results".
+
 ## Not planned
 
 - **Converting everything to native code.** 282 functions used 7% more CPU: the code grows and instruction-cache misses eat the savings.
@@ -32,8 +44,9 @@ Drupal login page, tuned engine, one request (callgrind): 64.6 M instructions.
 - **BOLT.** With sampling it works only in its weakest mode, and measured 1.014: nothing on top of PGO.
 - **PHP's JIT.** Measured: 1.024–1.065 against plain PHP on these pages, worse than the tuned engine alone.
 - **Type inference for native code.** Built and measured: identical results, 1.012 on pages. Removed; see FINDINGS.md.
-- **A general rewrite in Rust.** Rust brings safety and good tooling, not speed by itself. The time is spent in PHP's own data structures (hash tables, reference counting, allocation), which any code has to use to produce identical results. Native code does win in tight loops (0.46 on an integer loop), but these pages are not tight loops.
+- **A general rewrite in Rust.** Rust brings safety and good tooling, not speed by itself. The time is spent in PHP's own data structures (hash tables, reference counting, allocation), which any code has to use to produce identical results. Native code does win in tight loops (0.46 on an integer loop), but these pages are not tight loops. A narrow rewrite of functions that scan a lot of text can pay, but only for the application it is written for.
+- **Code for one application.** Two WordPress functions rewritten in Rust saved 5.1% there and nothing elsewhere. They are not included; see FINDINGS.md.
 
 ## Next step
 
-Item 2 or 3. Both need a profile first that weights coverage by bytes and by calls, and a measurement of how much is left once the work is spread across many requests in each worker.
+A detector that works with any PHP application: it watches a site, lists the functions that use the most CPU, and gives a ceiling for what could be saved in each one, so that work goes only where it can pay. Part of it exists already (`opmelt.muestrea`, the sampling profiler). The first question is how much of what it finds is general, inside PHP's own runtime (items 2–4 and 9), where one improvement helps every application.

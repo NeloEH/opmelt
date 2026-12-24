@@ -293,6 +293,77 @@ A sampling profiler (`opmelt.muestrea`, `pruebas/bucles.py`) records the PHP ins
 
 **Optimised Composer autoloader in Drupal (configuration only, no Opmelt).** `composer dump-autoload --optimize` grows the class map from 99 to 6,569 classes, so most classes are found without touching the disk. The 25 routes gave identical output. Rule fixed beforehand: upper bound below 0.99. **Result: about 6% less CPU on stock PHP, confirmed on the VPS.** On the laptop 0.948 [0.935–0.960]; on the VPS the optimised map against the old one was 0.942 [0.939–0.945] over four uncached Drupal pages and 18 restarts (front 0.964, node 0.943, login 0.902, term 0.961). Control: the site's own (optimised) autoloader against the same map loaded through the switch, 1.000 [0.996–1.003]. Since 0.2.6 the test site uses the optimised autoloader (`docker/instala.sh`; `AUTOLOAD=sin` keeps the old one), so Drupal figures from before 0.2.6 are not directly comparable with later ones.
 
+## The tuned engine on the VPS (0.3.0)
+
+The tuned engine is PHP 8.5.13 rebuilt from the same source (`docker/motor.sh`). It uses the same `configure` options as the official image, plus profile-guided optimisation from the 25 routes and link-time optimisation (`PIE=1 LTO=1`). It is a separate PHP binary, not part of the extension. P is official PHP-FPM and Pm the tuned engine alone.
+
+| Ratio (VPS, cores 4–11, 18 restarts × 8 rounds) | WordPress, four pages | Drupal, front page and login |
+|---|---|---|
+| Pm/P, tuned engine alone | **0.953 [0.950–0.956]** | **0.939 [0.933–0.944]** |
+
+- WordPress uses 4.7% less CPU than with official PHP and Drupal 6.1% less.
+- Each worker's resident memory is lower: 89,016 KB against 91,504 KB.
+- **Who it is for.** The engine replaces the PHP binary, so it suits a server you control, not shared hosting. Its profile is trained on these routes; on other sites the gain may be smaller.
+
+## 2 MB pages on the VPS (0.3.0)
+
+`opmelt.paginas=2m` has been in the extension since 0.2.5. It moves PHP's code into 2 MB pages and does the same for OPcache's shared memory. Nothing in the system needs changing: the code goes through `MADV_HUGEPAGE`, with THP in `madvise`, the Ubuntu default, and OPcache through `MADV_COLLAPSE`. On the laptop its effect was unclear. P is official PHP-FPM and Eg the same PHP with the extension and 2 MB pages, nothing else. Rules fixed before measuring: upper bound of Eg/P below 0.99 in both sites. The 25 routes, the 6 measured pages and the redirects were identical.
+
+| Eg/P (VPS, 18 restarts × 8 rounds) | WordPress, four pages | Drupal, front page and login |
+|---|---|---|
+| First run | **0.968 [0.965–0.971]** | **0.948 [0.944–0.952]** |
+| Second run (next section) | 0.981 [0.978–0.985] | 0.958 [0.955–0.962] |
+| Third run (next section) | 0.965 [0.962–0.968] | 0.957 [0.953–0.962] |
+
+- **Result: the rule is met in the three runs.** Official PHP-FPM uses 2–4% less CPU on WordPress and 4–5% less on Drupal with nothing but the extension and one setting. Between runs the figure moves by about 1.5%, more than the intervals inside one run.
+- Drupal gains most, probably because its time is spread over more of PHP's code and memory; the VPS has no hardware counters to confirm TLB misses.
+- **Memory, the price.** PHP's peak per request does not change. The PSS of a master and its 4 workers grows by 5–6 MB. It is paid once per master and does not grow with the number of workers.
+- **Who it is for.** It works on any Linux server where THP is not `never`, with any PHP application, and the setting can be switched on or off without touching anything else. The next section splits it into its two parts.
+- **What was measured and what is published.** The 0.3.0 runs on the VPS used a build that also carried an experiment for WordPress (below), switched off in P, Pm, Eg, Et and Eo. The published extension was rebuilt without it and checked again in the laptop container (the 25 routes were identical, and PHP's peak memory was the same to within 0.2 KB per page). Its times were not measured again on the VPS.
+
+## Functions rewritten by hand for one application: measured, not included (0.3.0)
+
+Two WordPress functions that scan text were rewritten in Rust as an experiment, with results identical to PHP. WordPress pages used 5.1% less CPU (0.949 [0.948–0.951]) and Drupal did not change. Three more attempts on short functions gave nothing measurable (0.997 to 1.002): to match PHP exactly, including memory, the replacement had to repeat almost all of PHP's own work.
+
+None of that code is in Opmelt. It only served one application and one version of it, and each function would have to be written and kept up to date by hand. Opmelt stays with what works for any PHP application.
+
+What it taught: Rust pays when a function reads a lot of text and PHP creates thousands of small strings to do it. It does not pay in short functions.
+
+## Which half of the 2 MB pages saves the CPU (VPS, 0.3.0)
+
+`opmelt.paginas` now also takes `texto` (only PHP's code in 2 MB pages, variant Et) and `opcache` (only OPcache's memory, variant Eo). `vps/paginas-partes.sh` measured each part against official PHP-FPM, with Eg (both parts) in the same run, and then memory, start-up, several pools and several masters. `vps/poca-memoria.sh` measured a cold pass with normal and with low memory. Hypotheses fixed before measuring: Drupal Eo/P 0.955–0.97 and Et/P 0.98–0.995; WordPress, both 0.975–0.99. Rule for a cheap option, fixed beforehand: in both sites, upper bound below 0.99, Eg with a clear saving, the lower bound of the share of Eg's saving it keeps at least 75%, and at most half of Eg's memory cost.
+
+Before measuring, the 25 routes (code, redirect target without following it, and body), the 6 measured pages and the redirects were identical with 2 MB pages in the code, in OPcache and in both; and PHP's peak per request was identical to official PHP on all 6 pages (the settings are no longer INI entries; see CHANGELOG).
+
+| Ratio (VPS, 18 restarts × 8 rounds) | WordPress, four pages | Drupal, front page and login |
+|---|---|---|
+| Eo/P, OPcache only | **0.983 [0.981–0.985]** | **0.970 [0.966–0.973]** |
+| Eg/P in the same run | 0.981 [0.978–0.985] | 0.958 [0.955–0.962] |
+| share of Eg's saving kept by Eo | 91.5% [81.3–108.2] | 73.3% [62.6–84.7] |
+| Et/P, code only | 0.996 [0.993–0.999] | 0.996 [0.991–1.000] |
+| Eg/P in the same run | 0.965 [0.962–0.968] | 0.957 [0.953–0.962] |
+| share of Eg's saving kept by Et | 10.8% [1.4–18.7] | 9.8% [−0.8–19.7] |
+
+- **Result: the saving comes from OPcache's memory, not from PHP's code.** Moving only PHP's code gives about a tenth of the saving (Et misses 0.99 in both sites). Moving only OPcache keeps 92% of it in WordPress and 73% in Drupal; in Drupal the code part adds 0.2–0.9% on top (Eo/Eg 1.002–1.009).
+  - Eo meets the time rule in WordPress, not in Drupal (73% < 75%), so as a cheap option it does not meet the rule fixed beforehand.
+  - In WordPress, Eg/P was 0.981 in one run and 0.965 in the other, and 0.968 in the run before.
+- **Memory** (PSS + SwapPss of the master and 4 workers, only that server running, 4 starts per variant in a Latin order; SwapPss 0 in all):
+
+  | | Cost against P |
+  |---|---|
+  | Et, code only | +3.3 MB |
+  | Eo, OPcache only | +2.9 MB (half of Eg's: meets the memory rule) |
+  | Eg, both | +5.9 MB |
+  | Eg, three pools of 4 workers in one master | +5.5 MB (per master, not per pool) |
+  | Eg, three separate masters (the three servers with the same variant) | +27.0 MB (4.6 times one master) |
+
+  With several masters the code copy is what multiplies: each master copies PHP's code (8 MB) into private memory, while with official PHP the masters share those pages from the file. The VPS kernel (Ubuntu 6.8) cannot keep a file's code in 2 MB pages (`CONFIG_READ_ONLY_THP_FOR_FS` is not set) and has THP off for shared memory, so there is no cheap way to share that copy. Eo with several masters was not measured; it should cost about 2.9 MB per master, because each master already has its own OPcache.
+- **Start-up** (only the measured server, 10 starts per site and variant, alternating; medians): Eg against P, 51 ms of CPU to start against 44 ms, the four workers there after 108 ms against 99–103 ms, and the first page with an empty OPcache 677 ms against 667 ms (WordPress) and 808 ms against 772 ms (Drupal). No threshold was crossed (+20 ms of CPU, +50 ms, +10%).
+- **Cold pass** (`vps/poca-memoria.sh`: just after each start, OPcache empty, the 25 routes with 4 requests at a time, 3 alternating pairs; the responses compared with official PHP; same workers before and after): with normal memory Eg took 1.042 times as long as P (1.51 s against 1.45 s) and its slowest request 1.043 times; rule (at most 1.10 and 1.25): met. OPcache moves to 2 MB pages while it fills, holding OPcache's lock: in each pass 26 calls succeed and 11 fail with `EINVAL` (the empty part of the interned strings buffer), taking about 0.1 s in all. That is the price of a cold start.
+- **Low memory: no conclusion.** With the container limited to what it used plus 256 MB, and later plus 16 MB with the file cache counted, no pass showed pressure: each restart frees the OPcache of the three servers. With a filler process taking all free memory except a margin, 100 MB of margin was not enough (the kernel killed the filler during the pass) and 125 MB or 150 MB gave no pressure. Without swap, almost all a cold pass needs (OPcache and the workers) cannot be reclaimed, so this machine has no range of gradual pressure, for P or for Eg. In every attempt the responses were identical and Eg stayed within the rule (1.02–1.09 against P).
+- **Recommendation.** For a server with one PHP-FPM master: `opmelt.paginas=2m` (5–6 MB for 2–5% less CPU) or `opmelt.paginas=opcache` (half the memory, most of the saving in WordPress, about three quarters in Drupal). With several masters on the same machine, `opcache`, because the code copy costs about 8 MB per master for a tenth of the saving. They stay off by default.
+- Reviewed in rounds 52–54 (low-memory test that could pass without pressure, OOM counted from the wrong moment, the limit not checked after restoring, comparison of redirects and 5xx, the cursor of the collapses per worker, the share without its interval, start-up order, and more): all fixed before or during the run; where the run had already started, the summary was recalculated from the raw data.
+
 ## Measuring
 
 - Speed changes each time PHP restarts, because the process lands in different memory. Repeating requests does not average that out; restarting does.

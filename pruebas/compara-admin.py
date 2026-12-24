@@ -23,7 +23,7 @@ for dr, p, rs in ((True, 8601, RD), (False, 8603, RW)):
     (a, ua), (b, ub) = sesion(p, dr), sesion(p + 1, dr); print('sesion:', ua, ub)
     for r in rs:
         for o, q in ((a, p), (b, p + 1)): pide(o, q, r)
-        x, y = pide(a, p, r), pide(b, p + 1, r); s, t = mas(limpia(x[1], p)), mas(limpia(y[1], p + 1)); ok = x[0] == y[0] and s == t; mal += not ok
+        x, y = pide(a, p, r), pide(b, p + 1, r); s, t = mas(limpia(x[1], p, p == 8603)), mas(limpia(y[1], p + 1, p == 8603)); ok = x[0] == y[0] and s == t; mal += not ok
         print('IGUAL   ' if ok else 'DISTINTA', x[0], y[0], len(x[1]), len(y[1]), r)
         if not ok:
             n = 0

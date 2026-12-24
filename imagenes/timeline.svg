@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 960" width="1200" height="960" font-family="Segoe UI, Helvetica, Arial, sans-serif" role="img" aria-label="Opmelt timeline, December 2026">
+<rect x="1" y="1" width="1198" height="958" rx="16" fill="#ffffff" stroke="#d9d9d9" stroke-width="2"/>
+<text x="60" y="78" font-size="40" font-weight="700" fill="#191919">Opmelt: from 0.1.0 to 0.3.0</text>
+<text x="60" y="116" font-size="21" fill="#666666">December 2026. An experimental extension to run PHP 8.5 with less CPU. Tested on Drupal and WordPress.</text>
+<line x1="250" y1="190" x2="250" y2="774" stroke="#cfcfcf" stroke-width="2"/>
+<circle cx="250" cy="190" r="8" fill="#257de0" stroke="#ffffff" stroke-width="3"/>
+<text x="218" y="198" text-anchor="end" font-size="24" font-weight="700" fill="#191919">16 Dec</text><text x="218" y="226" text-anchor="end" font-size="20" fill="#666666">0.1.0</text>
+<text x="286" y="198" font-size="25" font-weight="700" fill="#191919">First recompiler</text>
+<text x="286" y="228" font-size="19" fill="#4d4d4d">PHP opcodes to native code, ahead of time.</text>
+<text x="286" y="254" font-size="19" fill="#4d4d4d">All of Drupal 11.5 and WordPress 7.2 converted, same pages.</text>
+<text x="1140" y="208" text-anchor="end" font-size="42" font-weight="700" fill="#191919">64,734</text><text x="1140" y="238" text-anchor="end" font-size="18" fill="#666666">functions converted</text>
+<circle cx="250" cy="336" r="8" fill="#257de0" stroke="#ffffff" stroke-width="3"/>
+<text x="218" y="344" text-anchor="end" font-size="24" font-weight="700" fill="#191919">17 Dec</text><text x="218" y="372" text-anchor="end" font-size="20" fill="#666666">0.2.0</text>
+<text x="286" y="344" font-size="25" font-weight="700" fill="#191919">Tuned PHP engine and 2 MB memory pages</text>
+<text x="286" y="374" font-size="19" fill="#4d4d4d">First setup to beat stock PHP on real pages. The gain comes from</text>
+<text x="286" y="400" font-size="19" fill="#4d4d4d">the engine and the memory pages, not from the native code.</text>
+<text x="1140" y="354" text-anchor="end" font-size="42" font-weight="700" fill="#191919">5–7%</text><text x="1140" y="384" text-anchor="end" font-size="18" fill="#666666">less CPU, laptop</text>
+<circle cx="250" cy="482" r="8" fill="#257de0" stroke="#ffffff" stroke-width="3"/>
+<text x="218" y="490" text-anchor="end" font-size="24" font-weight="700" fill="#191919">21 Dec</text><text x="218" y="518" text-anchor="end" font-size="20" fill="#666666">0.2.5</text>
+<text x="286" y="490" font-size="25" font-weight="700" fill="#191919">Measured on a Linux VPS</text>
+<text x="286" y="520" font-size="19" fill="#4d4d4d">The extension alone showed no measurable CPU cost.</text>
+<text x="286" y="546" font-size="19" fill="#4d4d4d">The native library costs 2–3% more: not recommended.</text>
+<text x="1140" y="500" text-anchor="end" font-size="42" font-weight="700" fill="#191919">≈ 0%</text><text x="1140" y="530" text-anchor="end" font-size="18" fill="#666666">extra CPU, extension alone</text>
+<circle cx="250" cy="628" r="8" fill="#257de0" stroke="#ffffff" stroke-width="3"/>
+<text x="218" y="636" text-anchor="end" font-size="24" font-weight="700" fill="#191919">22 Dec</text><text x="218" y="664" text-anchor="end" font-size="20" fill="#666666">0.2.6</text>
+<text x="286" y="636" font-size="25" font-weight="700" fill="#191919">Installer for Ubuntu and Debian</text>
+<text x="286" y="666" font-size="19" fill="#4d4d4d">Installs on the PHP-FPM packages like any other extension.</text>
+<text x="286" y="692" font-size="19" fill="#4d4d4d">If anything fails, it puts back what was there.</text>
+<text x="1140" y="646" text-anchor="end" font-size="42" font-weight="700" fill="#191919">32</text><text x="1140" y="676" text-anchor="end" font-size="18" fill="#666666">checks passed on each system</text>
+<circle cx="250" cy="774" r="11" fill="#257de0" stroke="#ffffff" stroke-width="3"/>
+<text x="218" y="782" text-anchor="end" font-size="24" font-weight="700" fill="#191919">24 Dec</text><text x="218" y="810" text-anchor="end" font-size="20" fill="#666666">0.3.0</text>
+<text x="286" y="782" font-size="25" font-weight="700" fill="#191919">Less CPU on stock PHP, with one setting</text>
+<text x="286" y="812" font-size="19" fill="#4d4d4d">2 MB memory pages, for any PHP application, no rebuild.</text>
+<text x="286" y="838" font-size="19" fill="#4d4d4d">Measured on a Linux VPS in three runs. Off by default.</text>
+<text x="1140" y="792" text-anchor="end" font-size="42" font-weight="700" fill="#191919">4–5%</text><text x="1140" y="822" text-anchor="end" font-size="18" fill="#666666">less CPU on Drupal, VPS</text>
+<text x="1140" y="848" text-anchor="end" font-size="18" fill="#666666">2–4% less on WordPress</text>
+<text x="60" y="932" font-size="17" fill="#666666">Figures come from different machines and setups; they do not add up. github.com/NeloEH/opmelt</text></svg>

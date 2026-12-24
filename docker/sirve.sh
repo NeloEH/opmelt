@@ -21,7 +21,11 @@ clear_env=no
 catch_workers_output=yes
 C
  sed -i '/^pm.children/d' /obra/fpm-$p.conf
+ # PICO=1 (pruebas/memoria-paginas.py; nunca al medir CPU): al terminar cada peticion se apunta memory_get_peak_usage() en /obra/picos/<pid>.log, desde una
+ # funcion de cierre que se registra durante el cierre (corre despues de las que la aplicacion registro antes del cierre; no ve las que se registren despues de ella ni los destructores)
+ [ -n "$PICO" ] && echo 'php_admin_value[auto_prepend_file]=/obra/pico.php' >> /obra/fpm-$p.conf
 done
+[ -n "$PICO" ] && { mkdir -p /obra/picos; chown ${USUARIO:-www-data} /obra/picos; echo '<?php register_shutdown_function(function () { register_shutdown_function(function () { file_put_contents("/obra/picos/" . getmypid() . ".log", memory_get_peak_usage() . "\n", FILE_APPEND); }); });' > /obra/pico.php; }
 # FIJO=2 sujeta los tres servidores al mismo nucleo: este equipo los tiene rapidos y lentos y eso falsea la comparacion
 F=${FIJO:+taskset -c $FIJO}
 # NATIVO_OPC sustituye las opciones del servidor nativo (sin la extension, para rotar variantes entre servidores).
