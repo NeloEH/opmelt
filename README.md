@@ -164,7 +164,7 @@ The runs in the table also had 2 MB pages; add `-e NATIVO_PAGINAS=2m` to the sec
 
 ## Credits
 
-Opmelt is created, directed and maintained by [NeloEH](https://github.com/NeloEH), who supervised and reviewed the work, with the help of AI.
+Opmelt is created, directed and maintained by [NeloEH](https://github.com/NeloEH), who supervised and reviewed the work.
 
 ## License
 
