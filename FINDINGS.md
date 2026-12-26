@@ -373,3 +373,127 @@ Before measuring, the 25 routes (code, redirect target without following it, and
 - Swap the variants between the two servers in a second campaign: in the cache runs, whichever variant sat on the «nativo» server came out about 2% cheaper.
 - `repite.py` now saves every request's CPU (per restart, page and server) to `/obra/datos`, so intervals can be recomputed later.
 - When training the engine, the FPM worker exits without writing its profile. It has to be asked to (`__gcov_dump`), and `sum_max` must not be zero.
+
+## A bottleneck detector for any PHP application (0.3.0)
+
+`opmelt.detecta` samples the PHP stack every 5 ms of CPU and times the waits inside PHP's own functions that talk to the outside. `detector/informe.php` turns that into a list of what to look at first, each with a ceiling.
+
+**What it says about the test sites** (25 routes, 20 rounds, Drupal's page caches emptied before each round, MariaDB in another container on the same laptop):
+
+- **Drupal:** about 45% of the time is waiting for the database, mostly many small cache writes, which is what emptying the caches causes. `PDOStatement::execute()` is another 17% of the CPU and `unserialize()` 8%.
+- **WordPress:** 13% waiting for the database. The rest is spread out: the largest function, `WP_Hook::apply_filters`, has 6% of the CPU in its own code.
+- **Neither has a loop of numbers above 5% of the CPU**, so native code would hardly be noticed. That agrees with everything measured before.
+
+**Cost.** Rule fixed before measuring: upper bound of D/E at most 1.03 (D is the extension with the detector on, E the extension alone). **On the laptop the rule was missed by a little.** Four pages, 18 restarts × 8 rounds: D/E 1.015 [1.000–1.032], D/P 1.011 [1.001–1.022]. That was the laptop. **On the VPS, with 40 restarts, the rule is met:** D/E 1.020 [1.017–1.022] (about 3% on Drupal, 0.7% on WordPress), while the extension alone costs nothing (0.999 [0.996–1.002] against PHP). Resident memory per worker: 91,432 KB with the detector, 89,952 KB without it, 89,816 KB with plain PHP. PHP's peak per page does not change.
+
+**From a finding to native code.** On a small program with two loops of numbers, text, arrays and objects (`pruebas/calculo.php`), the detector picked the two loops and the recompiler converted only those. The first try was slower than PHP (372 ms against 352 ms): `$i % $j` between two variables was handed back to PHP on every turn. With that operation and other missing ones done inline, the program takes 115 ms against 194 ms (another run, 104 against 203; medians of 9, alternating), with the same output. By loop, native code took 20–60% less time.
+
+**A bug the review found.** Zend frees the code of an `include` or `eval()` an instant before it leaves that frame. A signal landing there could have read freed memory. In that frame the detector now reads only the fields that are still valid, and follows pointers only into OPcache's memory, which is not freed. It never crashed in the tests, before or after.
+
+**Limits.** Percentages come from samples, and the report gives their margin. "Waiting" is wall time minus CPU, so it includes time when a busy server did not let PHP run. A process created with `pcntl_fork()` is not recorded. A call during which another fiber ran is not counted as a wait. An ordinary name in an address stays in the file.
+
+## Native code with numbers in registers (0.3.0, VPS)
+
+Until now the native code read and wrote every value in PHP's own memory, with its type, on every operation. The new version (`recomp/src/registros.rs`) keeps the numbers of a loop in C variables, so gcc can put them in registers. It is a second version of the loop inside the same function. When something is not what it assumed (another type, an overflow, a warning, a reference), it writes everything back and goes on in the ordinary version of that same instruction. Nothing is changed before that jump.
+
+It assumes integers first; after several failures it moves to decimals, then to "any number", then to string keys, and in the end it switches itself off for that function.
+
+**Rules fixed before measuring:** the same output as PHP everywhere; upper bound under 0.50 to say "twice as fast as PHP"; upper bound under 1.00 to say it beats PHP's JIT.
+
+All on the VPS (Haswell, one core), 15 alternating runs, PHP 8.5.13, every function of the program converted. The JIT is PHP's tracing JIT. Medians in milliseconds; lower is better.
+
+**Programs of this project (`pruebas/general/numeros.php`): 0.251 [0.250–0.253] against PHP, 0.527 [0.524–0.529] against the JIT**
+
+| Test | PHP ms | Opmelt ms | JIT ms | Opmelt / PHP | Opmelt / JIT |
+|---|---:|---:|---:|---|---|
+| `primos` | 271.84 | 59.05 | 129.24 | 0.217 [0.215–0.219] | 0.457 [0.454–0.461] |
+| `criba` | 160.07 | 65.62 | 67.28 | 0.410 [0.392–0.434] | 0.975 [0.922–1.036] |
+| `matriz` | 54.73 | 16.99 | 15.17 | 0.310 [0.307–0.315] | 1.120 [1.101–1.147] |
+| `mandelbrot` | 40.94 | 7.42 | 10.29 | 0.181 [0.179–0.182] | 0.721 [0.718–0.724] |
+| `fibonacci` | 58.32 | 6.65 | 23.22 | 0.114 [0.113–0.115] | 0.286 [0.284–0.289] |
+| `ackermann` | 23.75 | 6.13 | 13.34 | 0.258 [0.257–0.260] | 0.460 [0.455–0.463] |
+| `mcd` | 54.50 | 21.64 | 37.61 | 0.397 [0.395–0.401] | 0.575 [0.573–0.580] |
+| `ordena` | 71.52 | 20.30 | 24.32 | 0.284 [0.281–0.289] | 0.835 [0.823–0.841] |
+| `suma_texto` | 31.12 | 3.08 | 20.47 | 0.099 [0.098–0.100] | 0.150 [0.148–0.151] |
+| `palabras` | 22.89 | 1.65 | 10.92 | 0.072 [0.071–0.073] | 0.151 [0.149–0.153] |
+| `distancia` | 71.47 | 12.32 | 19.66 | 0.172 [0.171–0.175] | 0.627 [0.620–0.632] |
+| `cuerpos` | 41.99 | 10.50 | 36.92 | 0.250 [0.246–0.254] | 0.284 [0.278–0.289] |
+| `azar` | 71.37 | 32.07 | 36.80 | 0.449 [0.444–0.458] | 0.871 [0.859–0.895] |
+| `vida` | 52.29 | 12.10 | 23.55 | 0.231 [0.228–0.233] | 0.514 [0.507–0.519] |
+| `factura` | 18.48 | 8.85 | 11.49 | 0.479 [0.474–0.490] | 0.770 [0.757–0.788] |
+| `plantilla` | 29.24 | 29.26 | 26.38 | 1.001 [0.955–1.033] | 1.109 [1.058–1.124] |
+
+**`Zend/bench.php`: 0.282 [0.279–0.284] and 0.777 [0.771–0.783]; the whole program, 0.271 and 0.756**
+
+| Test | PHP ms | Opmelt ms | JIT ms | Opmelt / PHP | Opmelt / JIT |
+|---|---:|---:|---:|---|---|
+| `simple` | 7.35 | 0.80 | 1.47 | 0.108 [0.107–0.110] | 0.541 [0.537–0.553] |
+| `simplecall` | 3.53 | 0.45 | 0.69 | 0.126 [0.123–0.128] | 0.642 [0.627–0.655] |
+| `simpleucall` | 3.53 | 0.44 | 0.68 | 0.125 [0.122–0.126] | 0.643 [0.624–0.649] |
+| `simpleudcall` | 3.52 | 0.44 | 0.68 | 0.125 [0.124–0.125] | 0.643 [0.626–0.654] |
+| `mandel` | 25.47 | 6.53 | 7.09 | 0.257 [0.254–0.258] | 0.921 [0.913–0.926] |
+| `mandel2` | 38.57 | 7.71 | 8.18 | 0.200 [0.195–0.201] | 0.942 [0.933–0.947] |
+| `ackermann(7)` | 15.53 | 4.04 | 10.20 | 0.260 [0.250–0.263] | 0.396 [0.393–0.415] |
+| `ary(50000)` | 5.69 | 5.17 | 4.76 | 0.909 [0.896–0.926] | 1.087 [1.063–1.110] |
+| `ary2(50000)` | 3.82 | 3.50 | 3.29 | 0.915 [0.901–0.932] | 1.063 [1.017–1.080] |
+| `ary3(2000)` | 35.44 | 6.58 | 6.77 | 0.186 [0.182–0.210] | 0.973 [0.956–1.096] |
+| `fibo(30)` | 48.33 | 6.22 | 21.88 | 0.129 [0.112–0.130] | 0.284 [0.282–0.287] |
+| `hash1(50000)` | 7.48 | 7.20 | 6.37 | 0.962 [0.924–0.995] | 1.129 [1.095–1.171] |
+| `hash2(500)` | 7.41 | 6.82 | 4.97 | 0.919 [0.841–0.932] | 1.371 [1.255–1.398] |
+| `heapsort(20000)` | 18.91 | 6.41 | 9.27 | 0.339 [0.336–0.342] | 0.691 [0.680–0.699] |
+| `matrix(20)` | 19.40 | 4.27 | 5.57 | 0.220 [0.219–0.222] | 0.767 [0.753–0.772] |
+| `nestedloop(12)` | 18.55 | 3.84 | 3.87 | 0.207 [0.202–0.210] | 0.992 [0.983–1.006] |
+| `sieve(30)` | 9.75 | 2.62 | 3.01 | 0.269 [0.261–0.272] | 0.869 [0.858–0.882] |
+| `strcat(200000)` | 4.70 | 2.90 | 3.06 | 0.618 [0.582–0.638] | 0.949 [0.945–0.984] |
+
+**`Zend/micro_bench.php`: 0.270 [0.269–0.271] and 0.924 [0.922–0.927]; the whole program, 0.455 and 0.972**
+
+| Test | PHP ms | Opmelt ms | JIT ms | Opmelt / PHP | Opmelt / JIT |
+|---|---:|---:|---:|---|---|
+| `empty_loop` | 20.13 | 3.08 | 3.27 | 0.153 [0.152–0.157] | 0.941 [0.923–0.967] |
+| `func()` | 20.09 | 3.08 | 3.17 | 0.153 [0.150–0.155] | 0.970 [0.949–0.979] |
+| `undef_func()` | 20.10 | 3.04 | 3.18 | 0.151 [0.151–0.153] | 0.957 [0.945–0.969] |
+| `int_func()` | 20.13 | 3.06 | 3.16 | 0.152 [0.149–0.154] | 0.969 [0.963–0.985] |
+| `$x = self::$x` | 53.86 | 24.56 | 10.05 | 0.456 [0.449–0.461] | 2.444 [2.391–2.466] |
+| `self::$x = 0` | 41.21 | 12.24 | 30.06 | 0.297 [0.291–0.301] | 0.407 [0.400–0.413] |
+| `isset(self::$x)` | 42.15 | 10.55 | 30.08 | 0.250 [0.245–0.253] | 0.351 [0.346–0.354] |
+| `empty(self::$x)` | 51.39 | 12.23 | 38.81 | 0.238 [0.234–0.242] | 0.315 [0.310–0.320] |
+| `$x = Foo::$x` | 52.18 | 22.77 | 10.34 | 0.436 [0.430–0.442] | 2.202 [2.180–2.221] |
+| `Foo::$x = 0` | 39.12 | 13.35 | 26.59 | 0.341 [0.335–0.349] | 0.502 [0.496–0.507] |
+| `isset(Foo::$x)` | 40.34 | 8.84 | 28.16 | 0.219 [0.216–0.221] | 0.314 [0.311–0.316] |
+| `empty(Foo::$x)` | 49.24 | 12.16 | 37.16 | 0.247 [0.245–0.251] | 0.327 [0.324–0.331] |
+| `self::f()` | 20.14 | 3.05 | 3.27 | 0.151 [0.150–0.153] | 0.932 [0.929–0.946] |
+| `Foo::f()` | 20.16 | 3.07 | 3.20 | 0.152 [0.150–0.154] | 0.958 [0.950–0.970] |
+| `$x = $this->x` | 43.71 | 24.52 | 7.01 | 0.561 [0.554–0.566] | 3.496 [3.479–3.539] |
+| `$this->x = 0` | 41.88 | 12.37 | 16.02 | 0.295 [0.289–0.299] | 0.773 [0.764–0.785] |
+| `$this->x += 2` | 66.98 | 15.94 | 10.86 | 0.238 [0.236–0.242] | 1.468 [1.455–1.483] |
+| `++$this->x` | 59.43 | 13.93 | 10.72 | 0.234 [0.230–0.236] | 1.299 [1.288–1.316] |
+| `--$this->x` | 58.77 | 14.27 | 10.61 | 0.243 [0.237–0.245] | 1.345 [1.334–1.361] |
+| `$this->x++` | 59.54 | 13.98 | 10.60 | 0.235 [0.232–0.236] | 1.319 [1.307–1.324] |
+| `$this->x--` | 59.83 | 14.29 | 10.64 | 0.239 [0.237–0.245] | 1.343 [1.331–1.366] |
+| `isset($this->x)` | 55.20 | 13.10 | 43.05 | 0.237 [0.233–0.239] | 0.304 [0.302–0.307] |
+| `empty($this->x)` | 62.66 | 14.18 | 49.67 | 0.226 [0.224–0.230] | 0.285 [0.282–0.291] |
+| `$this->f()` | 81.97 | 33.28 | 35.83 | 0.406 [0.402–0.414] | 0.929 [0.925–0.947] |
+| `$x = Foo::TEST` | 68.20 | 59.50 | 43.84 | 0.872 [0.867–0.894] | 1.357 [1.346–1.389] |
+| `new Foo()` | 211.58 | 218.29 | 170.96 | 1.032 [0.998–1.080] | 1.277 [1.254–1.340] |
+| `$x = TEST` | 37.99 | 22.86 | 8.23 | 0.602 [0.592–0.611] | 2.778 [2.749–2.815] |
+| `$x = $_GET` | 74.88 | 66.74 | 52.13 | 0.891 [0.876–0.904] | 1.280 [1.252–1.292] |
+| `$x = $GLOBALS['v']` | 64.34 | 59.95 | 43.42 | 0.932 [0.910–0.944] | 1.381 [1.346–1.400] |
+| `$x = $hash['v']` | 20.08 | 3.07 | 3.31 | 0.153 [0.151–0.159] | 0.928 [0.919–0.966] |
+| `$x = $str[0]` | 20.06 | 3.06 | 3.19 | 0.153 [0.150–0.159] | 0.959 [0.951–0.998] |
+| `$x = $a ?: null` | 20.14 | 3.10 | 3.17 | 0.154 [0.151–0.156] | 0.979 [0.953–0.993] |
+| `$x = $f ?: tmp` | 20.21 | 3.07 | 3.18 | 0.152 [0.149–0.153] | 0.966 [0.952–0.974] |
+| `$x = $f ? $f : $a` | 20.15 | 3.08 | 3.17 | 0.153 [0.151–0.158] | 0.972 [0.954–0.993] |
+| `$x = $f ? $f : tmp` | 20.18 | 3.08 | 3.17 | 0.153 [0.151–0.155] | 0.973 [0.962–0.984] |
+
+The three upper bounds against PHP are under 0.50 and the three against the JIT are under 1.00, so both rules are met on average. Not in every test: the JIT is faster in 19 of the 69.
+
+**What does not improve.** Creating objects, filling arrays (`ary`, `hash1`, `hash2`), reading globals and class constants, and templates that are mostly PHP's own functions (`plantilla`) stay close to PHP. Reading or adding to an object property is 2–4 times faster than PHP but slower than the JIT, which checks the object once per loop while Opmelt checks it every time.
+
+**On real pages.** Rule fixed before measuring: it helps if the upper bound of L/E is under 1.00, and gets in the way if the lower bound is over 1.00. A library with only the functions of Drupal and WordPress that have loops or calculations (793 of 24,863; 21.6 MB, 5.6% of the loaded opcodes) gave the same 25 pages and **used 4.5% more CPU than the extension alone** (1.045 [1.043–1.046], 40 restarts): 3.1% and 2.6% on the two Drupal pages, 6.3% and 5.9% on the two WordPress pages. The extension alone cost nothing (1.000 [0.998–1.001]). These pages have many short loops over a few elements, so there is little to win in each, and every entry and exit moves the values between PHP's memory and the registers. That is the likely cause, not a measured one. The answer for a site like these is not to use a native library.
+
+**What the reviews found.** Comparing with PHP on hand-written cases and on random programs was not enough. A read-only review found that global variables changed by a loop at the end of a file were not written back before a shutdown function ran. A second one, which wrote its own programs with classes, found four more: a static property passed as an argument to a function not yet known crashed the process; a non-static method called statically stopped throwing `Error` after the first time; `empty()` of a property holding `NAN` raised its warning in the middle of native code; and two methods with the same body and different return types shared one check. All five are fixed and are now tests (`cierre.php`, `revision.php`), and the random generator writes classes too (`clases.py`). None of them was ever in a published version.
+
+**One known difference.** If PHP hits `memory_limit` inside a native loop, the backtrace of the fatal error can show an argument with the value it had before the function changed it.
+
+**Checks:** the hand-written cases, 260 random programs with the final code (130 of them with classes, in three starting modes) and several hundred more while it was being written, 136,525 edge cases of arithmetic, and 25 pages of Drupal and WordPress with 20,919 functions converted: all identical to PHP. The hand-written cases also pass with the PHP packages of Ubuntu 24.04 and Debian 12. PHP's own test suite was not repeated with this version.

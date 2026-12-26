@@ -8,7 +8,7 @@ until mariadb-admin --skip-ssl -hdb -uroot -plocal ping >/dev/null 2>&1; do slee
 mariadb --skip-ssl -hdb -uroot -plocal -e "create database if not exists wp; create database if not exists drupal"
 cd /sitio
 [ -d drupal/vendor ] || composer create-project -n --no-progress drupal/recommended-project:${DRUPAL_V:-^11} drupal 2>&1 | tail -3
-cd drupal; [ -x vendor/bin/drush ] || composer require -n --no-progress drush/drush 2>&1 | tail -2
+cd drupal; [ -x vendor/bin/drush ] || composer require -n --no-progress "drush/drush:${DRUSH_V:-^13.8}" 2>&1 | tail -2
 # Autoloader de Composer optimizado (mapa de clases completo): un 5 % menos de CPU en Drupal con PHP oficial (0.2.6). AUTOLOAD=sin deja el de siempre.
 [ "${AUTOLOAD:-}" = sin ] || { composer config optimize-autoloader true && composer dump-autoload -n --optimize 2>&1 | tail -1; }
 [ -f web/sites/default/settings.php ] || php -d memory_limit=1G vendor/drush/drush/drush.php si standard -y --db-url=mysql://root:local@db/drupal --site-name="Drupal de prueba" --account-name=admin --account-pass=admin 2>&1 | tail -3

@@ -1,6 +1,6 @@
 # Roadmap
 
-What could still make Drupal and WordPress pages use less CPU, after 0.3.0. Only general work is planned: things that help any PHP application, not code written for WordPress or Drupal. Those two are the test sites. Each item has a ceiling (the share of the work it touches, from profiles and simulation) and a probable gain in measured time. The two are different: in 0.2.x, cutting instructions often saved no time, because the pages wait on memory, not on computation. Gains do not add up. Nothing is kept unless it beats the noise of `pruebas/repite.py` (about ±3%) with results identical to PHP.
+What could still make PHP pages use less CPU, after 0.3.0. Only general work is planned: things that help any PHP application, not code written for WordPress or Drupal. Those two are the test sites. Each item has a ceiling (the share of the work it touches, from profiles and simulation) and a probable gain in measured time. The two are different: in 0.2.x, cutting instructions often saved no time, because the pages wait on memory, not on computation. Gains do not add up. Nothing is kept unless it beats the noise of `pruebas/repite.py` (about ±3%) with results identical to PHP.
 
 ## Where the time goes
 
@@ -22,7 +22,7 @@ Drupal login page, tuned engine, one request (callgrind): 64.6 M instructions.
 | 5 | Avoid compiling the same files again | 1.3% | 0–1% | Not started. |
 | 6 | Per-site caches for array lookups | 11% × coverage | 0–1% | Not started. |
 | 7 | Remember class relationships (`instanceof`) | 1.2% × coverage | 0.1–0.4% | Not started. |
-| 8 | Native code only for hot regions | 21–33%, loose | 0–2% | 66 whole functions gave 0.995; regions not tried. |
+| 8 | Native code only for hot regions | 21–33%, loose | none | 66 whole functions gave 0.995. In 0.3.0, only the loops and calculations of both sites (793 functions): 4.5% more CPU. Closed for pages; it pays off in programs with loops of their own. |
 | 9 | Memory allocator locality | 4–6% | 0–0.7% | Not started. |
 
 ## How far it can go (24 December)
@@ -43,10 +43,14 @@ The tuned engine and 2 MB pages have not been measured together on the VPS witho
 - **Sharing immutable arrays between requests.** It would skip building values, but results stop matching PHP: a value containing `NAN` would compare equal to itself, and `memory_get_usage()` and `memory_limit` would change.
 - **BOLT.** With sampling it works only in its weakest mode, and measured 1.014: nothing on top of PGO.
 - **PHP's JIT.** Measured: 1.024–1.065 against plain PHP on these pages, worse than the tuned engine alone.
-- **Type inference for native code.** Built and measured: identical results, 1.012 on pages. Removed; see FINDINGS.md.
-- **A general rewrite in Rust.** Rust brings safety and good tooling, not speed by itself. The time is spent in PHP's own data structures (hash tables, reference counting, allocation), which any code has to use to produce identical results. Native code does win in tight loops (0.46 on an integer loop), but these pages are not tight loops. A narrow rewrite of functions that scan a lot of text can pay, but only for the application it is written for.
+- **Type inference for whole sites.** Built and measured in 0.2.x: identical results, 1.012 on pages. Removed. The version of 0.3.0, which keeps numbers in registers, is for programs with loops; see FINDINGS.md.
+- **A general rewrite in Rust.** Rust brings safety and good tooling, not speed by itself. The time is spent in PHP's own data structures (hash tables, reference counting, allocation), which any code has to use to produce identical results. Native code does win in loops (see README.md), but these pages are not loops. A narrow rewrite of functions that scan a lot of text can pay, but only for the application it is written for.
 - **Code for one application.** Two WordPress functions rewritten in Rust saved 5.1% there and nothing elsewhere. They are not included; see FINDINGS.md.
 
 ## Next step
 
-A detector that works with any PHP application: it watches a site, lists the functions that use the most CPU, and gives a ceiling for what could be saved in each one, so that work goes only where it can pay. Part of it exists already (`opmelt.muestrea`, the sampling profiler). The first question is how much of what it finds is general, inside PHP's own runtime (items 2–4 and 9), where one improvement helps every application.
+The detector answers where the time goes in any PHP application. On the two test sites it says the same as the older, finer measurements: no loop is worth converting, and the time is spread over the application's own PHP code, PHP's own functions and the database.
+
+1. Run it on PHP applications of other kinds, to learn which bottlenecks repeat. Only what repeats is worth building into Opmelt.
+2. Take what repeats to native code in a general form, inside PHP's own functions (items 2–4 and 9), never by copying code from an application.
+3. In loops: methods that change the properties of their own object, building arrays (`$a[] = …`) and creating objects, which today gain little or nothing.

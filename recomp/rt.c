@@ -184,11 +184,6 @@ COM void r_ret_cv(const zend_op *o, u a, u h) {
 }
 
 /* ---- propiedades ---- */
-AI zval *prop(zend_object *o, u cache) {
-	void **c = &CACHE(cache);
-	if (EXPECTED(o->ce == c[0]) && EXPECTED(IS_VALID_PROPERTY_OFFSET((uintptr_t) c[1]))) { zval *p = OBJ_PROP(o, (uintptr_t) c[1]); if (EXPECTED(Z_TYPE_INFO_P(p) != IS_UNDEF)) return p; }
-	return NULL;
-}
 AI zend_object *objeto(u ob) { zval *p = ob ? V(ob) : &X->This; if (ob) ZVAL_DEREF(p); return EXPECTED(Z_TYPE_P(p) == IS_OBJECT) ? Z_OBJ_P(p) : NULL; }
 COM int r_obj_this(u c, u r) { zval *e = prop(Z_OBJ(X->This), c); if (UNEXPECTED(!e)) return 0; ZVAL_COPY_DEREF(V(r), e); return 1; }
 COM int r_obj_cv(u ob, u c, u r) { zend_object *o = objeto(ob); zval *e; if (UNEXPECTED(!o) || UNEXPECTED(!(e = prop(o, c)))) return 0; ZVAL_COPY_DEREF(V(r), e); return 1; }
@@ -289,3 +284,71 @@ COM int r_fek(u a, u v, u k) { return fe(a, v, 1, k, 1); }
 COM int r_fet(u a, u v) { return fe(a, v, 0, 0, 0); }
 COM int r_fekt(u a, u v, u k) { return fe(a, v, 0, k, 1); }
 COM int r_ccl(zend_class_entry *ce, u c, u r) { void **s = &CACHE(c); if (UNEXPECTED(!ce) || UNEXPECTED(s[0] != ce)) return 0; ZVAL_COPY_OR_DUP(V(r), (zval *) s[1]); return 1; }
+
+/* ---- version en registros ---- */
+OCULTO uint32_t aborta; OCULTO uintptr_t fin_pila;
+COM zval *r_elem(zval *z, zend_long k) { z = DER(z); return Z_TYPE_P(z) == IS_ARRAY ? busca_ent(Z_ARRVAL_P(z), k) : NULL; }
+/* z ya sin referencia. Si la tabla es de otros tambien, se copia antes, como hace PHP. */
+COM zval *r_elem_w(zval *z, zend_long k) {
+	if (UNEXPECTED(Z_TYPE_P(z) != IS_ARRAY)) return NULL;
+	zval *e = busca_ent(Z_ARRVAL_P(z), k); if (UNEXPECTED(!e) || UNEXPECTED(Z_ISREF_P(e))) return NULL;
+	SEPARATE_ARRAY(z); return busca_ent(Z_ARRVAL_P(z), k);
+}
+COM int r_pon(zval *z, zend_long k, zval *v) {
+	if (UNEXPECTED(Z_TYPE_P(z) != IS_ARRAY)) return 0;
+	zval *e = busca_ent(Z_ARRVAL_P(z), k); if (e && UNEXPECTED(Z_REFCOUNTED_P(e))) return 0;
+	SEPARATE_ARRAY(z);
+	if (e) { e = busca_ent(Z_ARRVAL_P(z), k); ZVAL_COPY_VALUE(e, v); return 1; }
+	return zend_hash_index_add_new(Z_ARRVAL_P(z), k, v) != NULL;
+}
+COM int r_anade(zval *z, zval *v) { if (UNEXPECTED(Z_TYPE_P(z) != IS_ARRAY)) return 0; SEPARATE_ARRAY(z); return zend_hash_next_index_insert(Z_ARRVAL_P(z), v) != NULL; }
+/* Lo mismo con una clave de texto fija. */
+COM zval *r_elem_s(zval *z, const zval *k) { return EXPECTED(Z_TYPE_P(z) == IS_ARRAY) ? zend_hash_find_known_hash(Z_ARRVAL_P(z), Z_STR_P(k)) : NULL; }
+COM zval *r_elem_ws(zval *z, const zval *k) {
+	if (UNEXPECTED(Z_TYPE_P(z) != IS_ARRAY)) return NULL;
+	zval *e = zend_hash_find_known_hash(Z_ARRVAL_P(z), Z_STR_P(k)); if (UNEXPECTED(!e) || UNEXPECTED(Z_ISREF_P(e))) return NULL;
+	if (EXPECTED(GC_REFCOUNT(Z_ARRVAL_P(z)) == 1)) return e;
+	SEPARATE_ARRAY(z); return zend_hash_find_known_hash(Z_ARRVAL_P(z), Z_STR_P(k));
+}
+COM int r_pon_s(zval *z, const zval *k, zval *v) {
+	if (UNEXPECTED(Z_TYPE_P(z) != IS_ARRAY)) return 0;
+	zval *e = zend_hash_find_known_hash(Z_ARRVAL_P(z), Z_STR_P(k)); if (e && UNEXPECTED(Z_REFCOUNTED_P(e))) return 0;
+	if (UNEXPECTED(GC_REFCOUNT(Z_ARRVAL_P(z)) != 1)) { SEPARATE_ARRAY(z); e = e ? zend_hash_find_known_hash(Z_ARRVAL_P(z), Z_STR_P(k)) : NULL; }
+	if (e) { ZVAL_COPY_VALUE(e, v); return 1; }
+	return zend_hash_add_new(Z_ARRVAL_P(z), Z_STR_P(k), v) != NULL;
+}
+/* Y con una clave que puede ser entera o de texto («7» es la clave 7, como en PHP). */
+AI zval *busca_z(HashTable *h, const zval *k) { zval *e = NULL; busca(h, 'v', k, 0, &e); return e; }
+COM zval *r_elem_z(zval *z, const zval *k) { return EXPECTED(Z_TYPE_P(z) == IS_ARRAY) ? busca_z(Z_ARRVAL_P(z), k) : NULL; }
+COM zval *r_elem_wz(zval *z, const zval *k) {
+	if (UNEXPECTED(Z_TYPE_P(z) != IS_ARRAY)) return NULL;
+	zval *e = busca_z(Z_ARRVAL_P(z), k); if (UNEXPECTED(!e) || UNEXPECTED(Z_ISREF_P(e))) return NULL;
+	if (EXPECTED(GC_REFCOUNT(Z_ARRVAL_P(z)) == 1)) return e;
+	SEPARATE_ARRAY(z); return busca_z(Z_ARRVAL_P(z), k);
+}
+COM int r_pon_z(zval *z, const zval *k, zval *v) {
+	if (UNEXPECTED(Z_TYPE_P(z) != IS_ARRAY)) return 0;
+	zval *e = busca_z(Z_ARRVAL_P(z), k); if (e && UNEXPECTED(Z_REFCOUNTED_P(e))) return 0;
+	if (UNEXPECTED(GC_REFCOUNT(Z_ARRVAL_P(z)) != 1)) { SEPARATE_ARRAY(z); e = e ? busca_z(Z_ARRVAL_P(z), k) : NULL; }
+	if (e) { ZVAL_COPY_VALUE(e, v); return 1; }
+	zend_ulong n = 0; if (Z_TYPE_P(k) == IS_LONG) n = Z_LVAL_P(k); else if (!ZEND_HANDLE_NUMERIC(Z_STR_P(k), n)) return zend_hash_add_new(Z_ARRVAL_P(z), Z_STR_P(k), v) != NULL;
+	return zend_hash_index_add_new(Z_ARRVAL_P(z), n, v) != NULL;
+}
+/* $d = lo que hay en p, que sigue siendo de otro. */
+COM int r_asig_p(zval *d, const zval *p) { if (UNEXPECTED(!soltable(d)) || UNEXPECTED(Z_TYPE_P(p) == IS_UNDEF)) return 0; zval n; ZVAL_COPY(&n, p); suelta(d); ZVAL_COPY_VALUE(d, &n); return 1; }
+/* $z .= texto, cuando el texto de $z es solo suyo: se alarga en su sitio, y si cabe en lo ya reservado no hay que pedir memoria. */
+COM int r_pega(zval *z, const char *p, size_t n) {
+	if (UNEXPECTED(Z_TYPE_INFO_P(z) != IS_STRING_EX)) return 0;
+	zend_string *s = Z_STR_P(z); size_t l = ZSTR_LEN(s);
+	if (UNEXPECTED(GC_REFCOUNT(s) != 1) || UNEXPECTED(p == ZSTR_VAL(s)) || UNEXPECTED(GC_FLAGS(s) & (GC_IMMUTABLE | GC_PERSISTENT)) || UNEXPECTED(n > ZSTR_MAX_LEN - l)) return 0;
+	if (ZEND_MM_ALIGNED_SIZE(_ZSTR_STRUCT_SIZE(l + n)) == ZEND_MM_ALIGNED_SIZE(_ZSTR_STRUCT_SIZE(l))) { ZSTR_LEN(s) = l + n; zend_string_forget_hash_val(s); } else { s = zend_string_extend(s, l + n, 0); Z_STR_P(z) = s; }
+	memcpy(ZSTR_VAL(s) + l, p, n); ZSTR_VAL(s)[l + n] = 0; return 1;
+}
+/* r = a . b. ta y tb: los temporales de los que salen a y b, que se gastan aqui (r puede ser el mismo hueco), o NULL. */
+COM int r_une(zval *r, zval *ta, zval *tb, const tro *a, const tro *b) {
+	zval ga, gb; ZVAL_UNDEF(&ga); ZVAL_UNDEF(&gb); if (UNEXPECTED(b->n > ZSTR_MAX_LEN - a->n)) return 0;
+	if (ta) ZVAL_COPY_VALUE(&ga, ta); if (tb) ZVAL_COPY_VALUE(&gb, tb);
+	if (ta && EXPECTED(r_pega(&ga, b->p, b->n))) { ZVAL_COPY_VALUE(r, &ga); }
+	else { zend_string *s = zend_string_alloc(a->n + b->n, 0); memcpy(ZSTR_VAL(s), a->p, a->n); memcpy(ZSTR_VAL(s) + a->n, b->p, b->n); ZSTR_VAL(s)[a->n + b->n] = 0; ZVAL_NEW_STR(r, s); zval_ptr_dtor_nogc(&ga); }
+	zval_ptr_dtor_nogc(&gb); return 1;
+}

@@ -26,6 +26,7 @@
 #include <errno.h>
 #include "nativo.h"
 #include "muestra.h"
+#include "detecta.h"
 #include "llamadas.h"
 #include <sys/random.h>
 #include <sys/stat.h>
@@ -178,6 +179,7 @@ static void graba(const zend_op_array *oa, huella h) {
 			/* lo que no entra en la huella se graba a cero, para que el generador no pueda depender de ello */
 			u1 ? op_indice(oa, o, &o->op1, o->op1_type) : 0, u2 ? op_indice(oa, o, &o->op2, o->op2_type) : 0, o->result.var, o->extended_value, u1 ? (int) o->op1.num : 0, u2 ? (int) o->op2.num : 0);
 	}
+	for (uint32_t i = 0; i < oa->last; i++) if (oa->opcodes[i].opcode == ZEND_FRAMELESS_ICALL_2) smart_str_append_printf(&s, "N %u %s\n", i, ZSTR_VAL(ZEND_FLF_FUNC(&oa->opcodes[i])->common.function_name));
 	for (int i = 0; i < oa->last_try_catch; i++)
 		smart_str_append_printf(&s, "T %u %u %u %u\n", oa->try_catch_array[i].try_op, oa->try_catch_array[i].catch_op, oa->try_catch_array[i].finally_op, oa->try_catch_array[i].finally_end);
 	smart_str_appends(&s, "E\n"); smart_str_0(&s);
@@ -512,7 +514,7 @@ static void da_internado(zval *z) {
 /* Ajustes en php.ini o con -d (solo del sistema: los lee el proceso maestro, no cada pool). Orden: php.ini (si aparece, aunque este vacio) > variable NATIVO_* > nada.
    Se leen de la configuracion sin registrarlos como entradas INI: WordPress guarda ini_get_all() en cada peticion y cada entrada le sumaba unos 490 bytes
    de pico. Se ven en phpinfo() y en opmelt_info(); ini_get() no los devuelve. */
-static const char *const nombres[] = { "opmelt.lib", "opmelt.paginas", "opmelt.graba", "opmelt.falta", "opmelt.enlaza", "opmelt.muestrea", "opmelt.muestrea_us", "opmelt.llamadas" };
+static const char *const nombres[] = { "opmelt.lib", "opmelt.paginas", "opmelt.graba", "opmelt.falta", "opmelt.enlaza", "opmelt.muestrea", "opmelt.muestrea_us", "opmelt.llamadas", "opmelt.detecta", "opmelt.detecta_us", "opmelt.detecta_mb" };
 static const char *dado(const char *ini) { zval *v = cfg_get_entry(ini, strlen(ini)); return v && Z_TYPE_P(v) == IS_STRING ? Z_STRVAL_P(v) : NULL; }
 static const char *ajuste(const char *ini, const char *var) { const char *v = dado(ini); return v ? v : getenv(var); }
 PHP_FUNCTION(nativo_info) {
@@ -521,6 +523,7 @@ PHP_FUNCTION(nativo_info) {
 	add_assoc_string(return_value, "version", OPMELT_VERSION); add_assoc_string(return_value, "construccion", OPMELT_CONSTRUCCION);
 	add_assoc_string(return_value, "php", (char *) php_version());
 	add_assoc_bool(return_value, "activo", lib != NULL);
+	if (detecta_encendida()) add_assoc_bool(return_value, "detector", 1);
 	if (llamadas_encendida()) { zval c; array_init(&c); add_assoc_long(&c, "aciertos", (zend_long) llamadas_aciertos); add_assoc_long(&c, "nuevas", (zend_long) llamadas_nuevas); add_assoc_long(&c, "a_zend", (zend_long) llamadas_a_zend); add_assoc_zval(return_value, "cache_llamadas", &c); }
 	if (motivo) add_assoc_string(return_value, "apagado_por", motivo);
 	if (lib_sha[0]) { add_assoc_string(return_value, "biblioteca_sha256", lib_sha); add_assoc_string(return_value, "biblioteca_php", lib_php); add_assoc_long(return_value, "biblioteca_contrato", lib_abi); }
@@ -650,6 +653,7 @@ static PHP_MINIT_FUNCTION(nativo) {
 	const char *ll = ajuste("opmelt.llamadas", "NATIVO_LLAMADAS");
 	if (ll && !strcmp(ll, "1")) { if (ini_lib && *ini_lib) zend_error(E_CORE_WARNING, "opmelt: opmelt.llamadas no se usa junto a una biblioteca nativa"); else if (!llamadas_inicia()) zend_error(E_CORE_WARNING, "opmelt: no se pudo poner la cache de llamadas"); }
 	if (!muestra_inicia(ajuste("opmelt.muestrea", "NATIVO_MUESTREA"), ajuste("opmelt.muestrea_us", "NATIVO_MUESTREA_US")) && ajuste("opmelt.muestrea", "NATIVO_MUESTREA")) zend_error(E_CORE_WARNING, "opmelt: no se pudo abrir el archivo de muestras (tiene que ser un archivo normal de este usuario, sin permisos para grupo ni otros)");
+	detecta_inicia(abre_registro(ajuste("opmelt.detecta", "NATIVO_DETECTA")), ajuste("opmelt.detecta_us", "NATIVO_DETECTA_US"), ajuste("opmelt.detecta_mb", "NATIVO_DETECTA_MB"));
 	return SUCCESS;
 }
 static PHP_MINFO_FUNCTION(nativo) {
@@ -662,19 +666,20 @@ static PHP_MINFO_FUNCTION(nativo) {
 	for (size_t i = 0; i < sizeof nombres / sizeof *nombres; i++) { const char *v = dado(nombres[i]); php_info_print_table_row(2, nombres[i], v ? (*v ? v : "(vacio)") : "(sin valor)"); }
 	php_info_print_table_end();
 }
-static PHP_MSHUTDOWN_FUNCTION(nativo) { muestra_para(); return SUCCESS; }
-static PHP_RSHUTDOWN_FUNCTION(nativo) { muestra_vuelca(); return SUCCESS; }
-static zend_module_entry nativo_module_entry = { STANDARD_MODULE_HEADER, "opmelt", funciones, PHP_MINIT(nativo), PHP_MSHUTDOWN(nativo), NULL, PHP_RSHUTDOWN(nativo), PHP_MINFO(nativo), OPMELT_VERSION, STANDARD_MODULE_PROPERTIES };
+static PHP_MSHUTDOWN_FUNCTION(nativo) { muestra_para(); detecta_para(); return SUCCESS; }
+static PHP_RINIT_FUNCTION(nativo) { detecta_ruta(); return SUCCESS; }
+static PHP_RSHUTDOWN_FUNCTION(nativo) { muestra_vuelca(); detecta_vuelca(); return SUCCESS; }
+static zend_module_entry nativo_module_entry = { STANDARD_MODULE_HEADER, "opmelt", funciones, PHP_MINIT(nativo), PHP_MSHUTDOWN(nativo), PHP_RINIT(nativo), PHP_RSHUTDOWN(nativo), PHP_MINFO(nativo), OPMELT_VERSION, STANDARD_MODULE_PROPERTIES };
 
 static int arranca(zend_extension *e) { return zend_startup_module(&nativo_module_entry); }
 /* opcache reserva su memoria despues de nuestro ultimo aviso del arranque: el tramo se libera con la primera peticion de cada proceso. */
-static void activa(void) { destapa(); engancha_internado(); muestra_activa(); llamadas_peticion(); }
+static void activa(void) { destapa(); engancha_internado(); muestra_activa(); llamadas_peticion(); detecta_activa(); }
 /* Con el nucleo ya en marcha: aqui existen las tablas de manejadores y aun no hay procesos hijos. */
 static zend_result (*post_previo)(void);
-static zend_result post(void) { if (texto_grande && strcmp(sapi_module.name, "cli")) dl_iterate_phdr(primero_a_grandes, NULL); if (post_previo && post_previo() == FAILURE) return FAILURE; if (ini_lib && *ini_lib) carga(ini_lib); return SUCCESS; }
+static zend_result post(void) { if (texto_grande && strcmp(sapi_module.name, "cli")) dl_iterate_phdr(primero_a_grandes, NULL); if (post_previo && post_previo() == FAILURE) return FAILURE; if (ini_lib && *ini_lib) carga(ini_lib); detecta_envuelve(); return SUCCESS; }
 static int arranca2(zend_extension *e) {
 	int r = arranca(e); post_previo = zend_post_startup_cb; zend_post_startup_cb = post; tapa();
-	if (activa_justa && !tapon[0].p && !cuenta_internado && !muestra_encendida() && !llamadas_encendida()) { e->activate = NULL; sin_activa = true; }   /* nada que destapar ni que enganchar */
+	if (activa_justa && !tapon[0].p && !cuenta_internado && !muestra_encendida() && !llamadas_encendida() && !detecta_encendida()) { e->activate = NULL; sin_activa = true; }   /* nada que destapar ni que enganchar */
 	return r;
 }
 

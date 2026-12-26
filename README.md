@@ -2,13 +2,15 @@
 
 Experimental static recompiler for PHP 8.5. It turns the opcodes of an existing, unmodified application into native machine code ahead of time. Drupal 11.5 and WordPress 7.2 run on it and render the same pages.
 
-**On a Linux VPS, stock PHP-FPM with the 0.3.0 extension and 2 MB memory pages used 2–4% less CPU on WordPress pages and 4–5% less on Drupal, with the same results** (three runs). It needs no change to the application, the PHP binary or the system. A tuned build of the PHP engine, used on its own, saved 4.7% and 6.1%. None of it comes from the native code, which is at best as fast as the interpreter there. 2 MB pages are off by default and cost 5–6 MB more memory per PHP-FPM master. See [Performance](#performance). Do not use it in production.
+**On a Linux VPS, stock PHP-FPM with the 0.3.0 extension and 2 MB memory pages used 2–4% less CPU on WordPress pages and 4–5% less on Drupal, with the same results** (three runs). It needs no change to the application, the PHP binary or the system. A tuned build of the PHP engine, used on its own, saved 4.7% and 6.1%. None of it comes from the native code. 2 MB pages are off by default and cost 5–6 MB more memory per PHP-FPM master. See [Performance](#performance). Do not use it in production.
 
-**New in 0.3.0:** 2 MB pages can be limited to OPcache's memory (`opmelt.paginas=opcache`), which keeps most of the saving for half the memory; workers no longer ask for the same pages twice; and the settings no longer add to the memory of each request. Nothing in Opmelt is written for a particular application: Drupal and WordPress are the test sites.
+**Native code pays off in programs with loops of their own.** On the same VPS, 16 small programs (primes, matrices, sorting, text, simulations) took 0.25 [0.250–0.253] of PHP's time on average, and 0.53 [0.524–0.529] of the time with PHP's own JIT. The benchmark PHP's authors ship, `Zend/bench.php`, took 0.28 [0.279–0.284] and 0.78 [0.771–0.783]. Same output in every case. On ordinary web pages it does the opposite: with only the loops and calculations of Drupal and WordPress converted, their pages used 4.5% **more** CPU, so do not use a native library there.
+
+**New in 0.3.0:** loops are converted with their numbers kept in machine registers; a [detector](#find-the-bottlenecks-of-any-php-site) shows where any PHP site spends its time and which loops are worth converting; 2 MB pages can be limited to OPcache's memory (`opmelt.paginas=opcache`), which keeps most of the saving for half the memory; workers no longer ask for the same pages twice; and the settings no longer add to the memory of each request. Nothing in Opmelt is written for a particular application: Drupal and WordPress are the test sites.
 
 ## Timeline
 
-![Timeline of Opmelt. 16 December 2026, 0.1.0: first recompiler, 64,734 functions of Drupal and WordPress converted. 17 December, 0.2.0: tuned PHP engine and 2 MB pages, 5–7% less CPU on a laptop. 21 December, 0.2.5: measured on a Linux VPS, the extension alone has no measurable CPU cost and the native library costs 2–3% more. 22 December, 0.2.6: installer for Ubuntu and Debian. 24 December, 0.3.0: 2 MB pages measured on stock PHP on the VPS, 4–5% less CPU on Drupal and 2–4% less on WordPress.](imagenes/timeline.svg)
+![Timeline of Opmelt. 16 December 2026, 0.1.0: first recompiler, 64,734 functions of Drupal and WordPress converted. 17 December, 0.2.0: tuned PHP engine and 2 MB pages, 5–7% less CPU on a laptop. 21 December, 0.2.5: measured on a Linux VPS, the extension alone has no measurable CPU cost and the native library costs 2–3% more. 22 December, 0.2.6: installer for Ubuntu and Debian. 24 December, 0.3.0: 2 MB pages measured on stock PHP on the VPS, 4–5% less CPU on Drupal and 2–4% less on WordPress. 25 December, 0.3.0: loops as native code take 0.25 of PHP's time on 16 small programs, while web pages used 4.5% more CPU with them; and a bottleneck detector.](imagenes/timeline.svg)
 
 The figures come from different machines and setups, so they do not add up. Every change is in [CHANGELOG.md](CHANGELOG.md) (in Spanish) and every measurement in [FINDINGS.md](FINDINGS.md).
 
@@ -51,12 +53,45 @@ Then it builds `opmelt.so` with `phpize`, installs it in PHP's extension directo
 
 With the default settings and no native library, Opmelt changes nothing: PHP runs as usual (on the Linux VPS above, with no measurable cost). `opmelt_info()` and `phpinfo()` show the version, the build and, if it turned itself off, why. Settings go in `opmelt.ini` and are read once by the FPM master, not per pool:
 
-- `opmelt.lib`: absolute path of a native library (optional; not recommended yet, see Performance). The file and every folder on its path must belong to root and not be writable by group or others, with no symbolic links. It must be an x86-64 ELF library with no RPATH or RUNPATH, built for the exact PHP version that is running. It must also declare no dependencies (`DT_NEEDED`), and its tables are checked before use: they lie inside the library with the right permissions (a table Opmelt writes to must stay out of the RELRO pages, which the loader makes read-only), the functions are sorted with their ids inside the table, and every entry point lies in its code section. PHP does not publish how many opcode handlers it has, so when a library is loaded Opmelt walks the combinations PHP itself uses to pick a handler and rejects any handler index above the highest one found (3492 on PHP 8.5.13, the same as PHP's source). This adds a fraction of a second to FPM's start, only when a library is set. The library is not used with the OPcache JIT, with `opcache.file_cache` or with a Zend observer (Xdebug, for example), and with OPcache off it is loaded but nothing is linked. Every rejection leaves a warning in the FPM log, or in the systemd journal (`journalctl -u php8.5-fpm`) when FPM runs under systemd (checked with the distributions' default error settings, where `display_startup_errors` is off), and its reason in `opmelt_info()`, and the pages are served by plain PHP. Its sha256 is shown in `opmelt_info()`. These checks are for trusted libraries; they do not make an arbitrary library safe.
+- `opmelt.lib`: absolute path of a native library (optional; worth it for programs with loops of their own, not for ordinary pages, see Performance). The file and every folder on its path must belong to root and not be writable by group or others, with no symbolic links. It must be an x86-64 ELF library with no RPATH or RUNPATH, built for the exact PHP version that is running. It must also declare no dependencies (`DT_NEEDED`), and its tables are checked before use: they lie inside the library with the right permissions (a table Opmelt writes to must stay out of the RELRO pages, which the loader makes read-only), the functions are sorted with their ids inside the table, and every entry point lies in its code section. PHP does not publish how many opcode handlers it has, so when a library is loaded Opmelt walks the combinations PHP itself uses to pick a handler and rejects any handler index above the highest one found (3492 on PHP 8.5.13, the same as PHP's source). This adds a fraction of a second to FPM's start, only when a library is set. The library is not used with the OPcache JIT, with `opcache.file_cache` or with a Zend observer (Xdebug, for example), and with OPcache off it is loaded but nothing is linked. Every rejection leaves a warning in the FPM log, or in the systemd journal (`journalctl -u php8.5-fpm`) when FPM runs under systemd (checked with the distributions' default error settings, where `display_startup_errors` is off), and its reason in `opmelt_info()`, and the pages are served by plain PHP. Its sha256 is shown in `opmelt_info()`. These checks are for trusted libraries; they do not make an arbitrary library safe.
 - `opmelt.paginas`: `2m` (OPcache and PHP's code in 2 MB pages), `opcache` (only OPcache), `texto` (only the code) or `4k` (off, the default); any other value gives a warning and stays at 4 KB. See Performance.
 - `opmelt.graba`, `opmelt.falta`, `opmelt.enlaza`, `opmelt.muestrea`: for measuring.
 - A setting in php.ini or `-d`, even an empty one, wins over the matching `NATIVO_*` environment variable. Since 0.3.0 the settings are read from php.ini without being registered as INI entries (WordPress copies every INI entry into each request's memory): `ini_get('opmelt.…')` returns false and they are not in `ini_get_all()`; `phpinfo()` and `opmelt_info()` show them. `php_value`/`php_admin_value` in a pool gives a warning and the pool starts as usual (these settings are decided by the FPM master). The diagnostic files are opened without following a symbolic link in the last part of the path (folders are not checked: put them somewhere only the FPM user can write) and without waiting (a FIFO with no reader does not block the start); an existing one is used only if it is a regular file of the same user with no permissions for group or others (a new one is created with mode 600); otherwise there is a warning and it is not written.
 
 `instala/prueba.sh` repeats the checks inside a throwaway container: the refusals above, install, install again, real failures after the backup (a broken `.so`, a registry that cannot be written, the new build never answering, FPM going down), an interruption with SIGTERM halfway, two installers at once, several pools in one file, removal, and each time `/etc/php`, the extension directory and `/var/lib/opmelt` compared with how they were before (contents, permissions, owner and links). `pruebas/distro-nativa.sh` runs native functions with each distribution's own PHP and compares the output with that PHP without Opmelt, in the CLI and in FPM.
+
+## Find the bottlenecks of any PHP site
+
+New in 0.3.0. The detector watches a site while it is used and says where the time goes, what to look at first, and the most each thing could save. It knows nothing about any particular application. It is off by default.
+
+1. Add one line to `opmelt.ini` and reload PHP-FPM. The folder must be writable only by root:
+
+   ```
+   opmelt.detecta=/var/lib/opmelt/detecta.tsv
+   ```
+
+2. Use the site as usual for a few minutes, then read the report:
+
+   ```
+   sudo php detector/informe.php /var/lib/opmelt/detecta.tsv --en
+   ```
+
+3. Remove the line and reload PHP-FPM.
+
+The report separates CPU from waiting (database, cache server, other servers, session lock, `sleep`, files), and lists findings such as the same query repeated inside a loop, class files searched on disk, files that OPcache does not keep, a busy garbage collector, or one PHP function that takes too much. Each has a **ceiling**: what you would save if that work disappeared completely. Ceilings overlap, so they do not add up, and they are not a promise. `--ruta=text` looks only at some addresses, `--json` gives the same data for other tools, and `--es` is Spanish.
+
+What it writes: function names, files, lines, times and counts. It does not write queries, arguments or values. Of each address it keeps the host, the path and the names of the parameters, not their values. In the path, numbers, e-mail addresses, long keys and whatever follows words such as `reset` or `token` become `#`; an ordinary name (`/users/alice`) stays. The file is readable only by its owner and stops growing at 64 MB (`opmelt.detecta_mb`). `opmelt.detecta_us` sets how often it looks, in microseconds of CPU (5000 by default).
+
+**Cost while it is on:** about 2% more CPU (1.020 [1.017–1.022] over the extension alone, on the VPS: about 3% on Drupal and 0.7% on WordPress) and 1.5 MB more per worker. PHP's peak memory per page does not change. It is meant for a few minutes of measuring, not to stay on. The pages were identical with it on.
+
+**From the report to native code.** If a loop of numbers takes much of the CPU, the report says so, and the Rust recompiler can convert only those functions:
+
+```
+php detector/informe.php detecta.tsv --candidatas > list.txt
+bash recomp/genera.sh <recorded opcodes> hot.so --solo list.txt
+```
+
+`pruebas/detecta-nativo.sh program.php` does the whole path in the test container and checks that the output does not change. On a small program made for this test (`pruebas/calculo.php`), it picked 2 functions and the program went from 516 ms to 151 ms on the VPS, with the same output. Drupal and WordPress have no such loops, and the report says that too.
 
 ## Verification
 
@@ -88,9 +123,21 @@ Where it comes from:
 - **2 MB pages** (extension, off by default since 0.2.5; `opmelt.paginas=2m` or `NATIVO_PAGINAS=2m` turns them on): OPcache's shared memory and PHP's own code move to huge pages, with no system configuration. On the laptop the saving was too close to the noise to be certain (0.97 [0.92–0.99]). On the Linux VPS (0.3.0) it was clear. With stock PHP-FPM, 2 MB pages alone gave 0.968 [0.965–0.971] on WordPress and 0.948 [0.944–0.952] on Drupal. Two later runs gave 0.981 and 0.965, and 0.958 and 0.957. The PHP peak per request did not change. The PSS of the master and four workers grew by 5–6 MB per server, and the cost does not grow with the number of workers or pools. Measured by parts, the saving comes from OPcache: `opmelt.paginas=opcache` alone gave 0.983 on WordPress and 0.970 on Drupal for half the memory (+2.9 MB), while PHP's code alone gave 0.996. Each separate FPM master pays its own 8 MB copy of the code, so with several masters on one machine use `opcache`. Start-up did not change in any way that matters; the first cold pass after a start is about 4% slower while OPcache moves to 2 MB pages. They stay off by default (see `FINDINGS.md`).
 - **The extension on stock PHP-FPM, default settings** (no 2 MB pages, 0.2.5): in a campaign that rotated the variants between servers, the extension alone showed about 2% CPU overhead per request (1.019 [1.006–1.032]). With 68 native functions no net improvement over stock PHP was detected (0.996 [0.980–1.011]). The cause of the overhead is still open; memory placement is a hypothesis. No effect was detected from two switches that change what the extension sets up in each process. On a quieter Linux VPS (12 vCPU Haswell; overall CPU-per-request intervals of about ±0.3% in the main campaign) the extension alone showed no overhead on that server (0.997 [0.995–1.000]; no effect detected under load with 1-4 workers either), while the 68-function library cost 2-3% more CPU than the extension alone (up to 4% on WordPress): loading that library is not recommended. Stock PHP stays the reference. See `FINDINGS.md` and `vps/LEEME.md`.
 - **Code for one application** (tried, not included): two WordPress functions rewritten by hand in Rust saved 5.1% on WordPress and nothing on Drupal. They were left out because Opmelt is meant for any PHP application. See `FINDINGS.md`.
-- **Native code**: adding the 66 hottest functions on top makes no detectable difference (0.995 [0.97–1.03]: anything from 3% less to 3% more). With 282 functions it used 7% more, and with everything native 14–27% more (measured with an older meter).
+- **Native code on pages**: adding the 66 hottest functions on top makes no detectable difference (0.995 [0.97–1.03]: anything from 3% less to 3% more). With 282 functions it used 7% more, and with everything native 14–27% more (measured with an older meter).
 
-Why native code does not help here, most likely: the bottleneck is memory, not computation (a hypothesis until hardware counters can be read). The interpreter takes 20–33% of the time and the rest is PHP's C runtime. Native code is many times larger than opcodes, so what it saves in instructions may be lost in instruction-cache misses (also unconfirmed without hardware counters). Inlining short functions was built and tested; it saved nothing on these pages and was removed. In tight loops native code does win: 0.46 on an integer loop.
+Why native code does not help here, most likely: the bottleneck is memory, not computation (a hypothesis until hardware counters can be read). The interpreter takes 20–33% of the time and the rest is PHP's C runtime. Native code is many times larger than opcodes, so what it saves in instructions may be lost in instruction-cache misses (also unconfirmed without hardware counters). Inlining short functions was built and tested; it saved nothing on these pages and was removed.
+
+### Programs with loops
+
+Measured on the VPS (Haswell, one core, 15 alternating runs, all functions of each program converted). Geometric mean of the ratios with its 95% interval; lower is better:
+
+| | Against PHP | Against PHP's JIT |
+|---|---|---|
+| 16 programs, `pruebas/general/numeros.php` | 0.25 [0.250–0.253] | 0.53 [0.524–0.529] |
+| `Zend/bench.php`, 18 tests | 0.28 [0.279–0.284] | 0.78 [0.771–0.783] |
+| `Zend/micro_bench.php`, 35 tests | 0.27 [0.269–0.271] | 0.92 [0.922–0.927] |
+
+No test was slower than PHP beyond the noise. PHP's JIT was faster in 19 of the 69 tests, mostly reading and changing object properties. Creating objects, filling arrays and templates made of PHP's own functions gain little or nothing. The table of every test is in [FINDINGS.md](FINDINGS.md). Each program is converted ahead of time and there is no warm-up. These are small programs that compute; a page that waits for a database gains nothing from this. Run the detector first.
 
 **Unrelated to Opmelt but worth doing on any Drupal site:** generate an optimised Composer class map (`composer dump-autoload --optimize`, or `"optimize-autoloader": true` in `composer.json`). On the test site, stock PHP then used about 6% less CPU on uncached pages (on a Linux VPS: 0.942 [0.939–0.945]; on the login page 10% less). Since 0.2.6 the test site is built that way. See `FINDINGS.md`.
 

@@ -1,8 +1,39 @@
 # Cambios
 
-## 0.3.0 — 24-12-2026
-Páginas de memoria de 2 MB medidas en un VPS con el PHP-FPM oficial, sin recompilar nada: **un 2-4 % menos de CPU en WordPress y un 4-5 % menos en Drupal**, con los mismos resultados. Sirven para cualquier aplicación PHP y siguen apagadas por defecto.
+## 0.3.0 — 24-12-2026, completada el 25-12-2026
+El 24 salieron las páginas de 2 MB; el 25 se añadieron, con el mismo número, el código nativo para bucles y el detector. `opmelt_info()['construccion']` distingue una compilación de otra.
 
+Tres cosas, todas para cualquier programa PHP y medidas en un VPS:
+- **Páginas de memoria de 2 MB** con el PHP-FPM oficial, sin recompilar nada: **un 2-4 % menos de CPU en WordPress y un 4-5 % menos en Drupal**, con los mismos resultados. Siguen apagadas por defecto.
+- **Código nativo para bucles y cálculos**: en 16 programas pequeños tarda de media 0,25 de lo que tarda PHP, y en la batería de los autores de PHP (`Zend/bench.php`), 0,28 (con el JIT de PHP encendido, 0,53 y 0,78). En páginas corrientes no ayuda: en Drupal y WordPress gasta un 4,5 % más.
+- **Un detector de cuellos de botella**: mira un sitio mientras se usa y dice en qué se va el tiempo, qué mirar primero y cuánto se podría ganar como mucho en cada punto. El recompilador en Rust convierte solo lo que el detector señale.
+
+### Código nativo
+- **Versión en registros** (`recomp/src/registros.rs`): las funciones con bucles, y las cortas que son casi todo cuentas, llevan una segunda versión con los números en variables de C en vez de en la memoria de PHP. Sabe de enteros, decimales, textos letra a letra, uniones de texto, tablas con claves enteras o de texto, propiedades, estáticas, constantes y llamadas a funciones o métodos que solo hacen cuentas. Si algo no es lo que se suponía (otro tipo, un desbordamiento, un aviso, una referencia), se guarda todo y sigue la versión de siempre en esa misma instrucción.
+- Se usa con `recomp --solo <lista>` (lo que señala el detector) o `--registros`. Con ellas, una función con bucles que no puede ir en registros se queda en PHP, porque convertirla no la hacía más rápida (`--todas` la convierte igual). `--solo-registros` deja en PHP todo lo demás.
+- Medido en el VPS (Haswell, 15 repeticiones alternadas; menos es mejor):
+  - 16 programas de `pruebas/general/numeros.php`: 0,251 [0,250-0,253] frente a PHP y 0,527 [0,524-0,529] frente al JIT de PHP.
+  - `Zend/bench.php`: 0,282 [0,279-0,284] y 0,777 [0,771-0,783]. `Zend/micro_bench.php`: 0,270 [0,269-0,271] y 0,924 [0,922-0,927].
+  - En páginas reales estorba: con las 793 funciones de Drupal y WordPress que tienen bucles o cálculos, 1,045 [1,043-1,046] frente a la extensión sola (un 3 % más en Drupal y un 6 % en WordPress; 40 reinicios). Las páginas salen idénticas. No hay que usar una biblioteca nativa en un sitio así; el detector ya lo dice.
+- Lo que no mejora: crear objetos, llenar tablas (`$a[] = …`, tablas grandes con claves de texto), leer variables globales y constantes de clase, y las plantillas que son sobre todo funciones de PHP. Ninguna prueba sale más lenta que PHP fuera del ruido; el JIT de PHP gana en 19 de las 69, sobre todo al leer y cambiar propiedades.
+- Corregido: comparar dos constantes con `===` o `!==` en código nativo leía una dirección equivocada. El fallo estaba ya en las versiones publicadas; solo afecta a quien use una biblioteca nativa.
+- La biblioteca se enlaza con `-nodefaultlibs`: a veces gcc la dejaba dependiendo de `libc.so` y la extensión la rechazaba.
+- Diferencia conocida: si PHP se queda sin memoria (`memory_limit`) en medio de un bucle nativo, la lista de llamadas del error fatal puede enseñar un argumento con el valor que tenía antes de cambiarlo la función.
+- Pruebas (`pruebas/general/`): `prueba.sh` (casos difíciles, los fallos que encontraron las revisiones y programas al azar, con y sin clases), `mide.sh` y `oficial.sh` (las baterías de los autores de PHP, sacadas de su código fuente; no se copian aquí). `vps/nativo.sh` hace la campaña entera con los criterios escritos antes. `distro-nativa.sh` prueba también esta versión con el PHP de Ubuntu y de Debian.
+
+### Detector
+- **Detector** (`opmelt.detecta=<archivo>`, apagado por defecto; `ext/detecta.c`). Cada 5 ms de CPU apunta qué se está ejecutando, y mide la espera en las funciones de PHP que hablan con fuera (base de datos, Redis y Memcached, curl, sesión, `sleep`, archivos, otros programas). No sabe nada de ninguna aplicación en concreto.
+  - No guarda consultas, argumentos ni valores. De la dirección quedan el servidor, la ruta (números, correos, claves largas y lo que sigue a palabras como `reset` o `token` pasan a `#`) y los nombres de los parámetros. Un nombre corriente en la ruta (`/usuarios/alicia`) sí queda.
+  - Encendido cuesta un 2 % más de CPU (1,020 [1,017-1,022] frente a la extensión sola, en el VPS; alrededor del 3 % en Drupal y del 0,7 % en WordPress; el criterio fijado antes era 1,03 como máximo) y 1,5 MB más por trabajador. El pico de PHP por página no cambia. Es para medir un rato, no para dejarlo puesto.
+  - El archivo solo lo lee su dueño y deja de crecer al llegar a `opmelt.detecta_mb` (64 MB). `opmelt.detecta_us` cambia el periodo.
+- **Informe** (`detector/informe.php <archivo> --es|--en`): un solo archivo PHP, sin extensiones ni dependencias. Reparte el tiempo entre CPU y espera; avisa de consultas repetidas en un bucle, clases buscadas en el disco, archivos que OPcache no guarda, recolector de memoria, bloqueos de sesión, llamadas a otros servidores y funciones caras, con su techo. `--ruta`, `--json`, `--top`, `--todas`.
+- **Del informe a código nativo:** `informe.php --candidatas` da la lista de bucles de números que gastan CPU y `recomp --solo <lista>` convierte solo esas funciones. `pruebas/detecta-nativo.sh <programa.php>` hace el camino entero y comprueba que el resultado no cambia.
+- **Recompilador:** nuevas operaciones en línea para cualquier programa: `%` y `/` entre variables (antes solo `%` con un literal), `<<`, `>>`, `~`, `(int)`, `(float)`, `*=`, `/=`, `%=`, `<<=`, `>>=`, `|=`, `&=`, `^=`, `+=` y `-=` con decimales, y comparar con un número literal. Antes cada una volvía a PHP: un bucle con `$i % $j` tardaba más en nativo que en PHP; ahora tarda más o menos la mitad.
+- Pruebas: `aritmetica.sh` (136 525 casos límite, idénticos a PHP, con las 529 funciones en nativo); `detecta-valida.sh` (casos de resultado conocido y uno difícil: `include` y `eval()` sin parar, fibras cruzadas, generadores, destructores, excepciones y pausas, con y sin OPcache); `detecta-sitios.sh`. Las 25 rutas de Drupal y WordPress, idénticas con el detector encendido y con 20 901 funciones convertidas con el recompilador nuevo.
+- `docker/instala.sh` pide Drush 13.8: una versión más nueva no se instala con la de Drupal que se mide.
+- `instala/ubuntu.sh`: la simulación de «FPM se cae», que solo usa `prueba.sh`, dejaba a veces un proceso vivo y la prueba fallaba sin motivo.
+
+### Páginas de 2 MB y lo demás
 - Medido en el VPS: las páginas de 2 MB (`opmelt.paginas=2m`) con el PHP-FPM oficial y solo la extensión, en tres tandas: 0,968 [0,965-0,971], 0,981 [0,978-0,985] y 0,965 [0,962-0,968] en WordPress; 0,948 [0,944-0,952], 0,958 [0,955-0,962] y 0,957 [0,953-0,962] en Drupal.
   - Precio: 5-6 MB más de memoria por maestro de PHP-FPM; no crece por trabajador. El pico de PHP por petición no cambia.
 - Medido en el VPS: el motor ajustado (PHP 8.5.13 recompilado con PGO y LTO, `docker/motor.sh`), solo, gasta un 4,7 % menos en WordPress (0,953 [0,950-0,956]) y un 6,1 % menos en Drupal (0,939 [0,933-0,944]). La memoria residente de cada trabajador baja de 91 504 KB a 89 016 KB.

@@ -187,7 +187,7 @@ fi
 mv -f "$ANOTA.nuevo" $ANOTA
 dice "recargo $SERVICIO"
 recarga || muere "no se pudo recargar $SERVICIO"
-[ "$F" = parado ] && { sleep 1; if [ -d /run/systemd/system ]; then systemctl stop $SERVICIO; else P=$(pgrep -o -f "^php-fpm: master process \\($CONF\\)"); pkill -9 -P "$P"; kill -9 "$P"; fi; sleep 1; }   # con systemd, matarlo no basta: lo vuelve a arrancar
+[ "$F" = parado ] && { sleep 1; if [ -d /run/systemd/system ]; then systemctl stop $SERVICIO; else P=$(pgrep -o -f "^php-fpm: master process \\($CONF\\)"); H=$(pgrep -P "$P"); kill -9 "$P" $H; fi; sleep 1; }   # con systemd, matarlo no basta: lo vuelve a arrancar
 ESPERA=$MARCA; [ "$F" = despues ] && ESPERA=no-llegara
 espera "php=$PHPV ini=$PHPINI opmelt=$ESPERA" || muere "la construccion nueva no respondio"
 ESTADO=hecho; rm -rf $RESP

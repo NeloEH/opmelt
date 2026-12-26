@@ -11,7 +11,7 @@ es_e = lambda i: i is not None and not i['funciones_en_biblioteca'] and not i['e
 DEF = {'P': (OPC, '', lambda i: i is None),
        'Po': (OPC, 'OPMELT_CLASSMAP=opt', lambda i: i is None),   # Po y Ps: PHP oficial con el autoloader de Drupal optimizado y con el de siempre (pruebas/autoload-variantes.sh pon)
        'Ps': (OPC, 'OPMELT_CLASSMAP=sin', lambda i: i is None),
-       'E': (EXT, '', lambda i: es_e(i) and i['marcador'] == 'compartido' and i['aviso_por_peticion'] and 'cache_llamadas' not in i),
+       'E': (EXT, '', lambda i: es_e(i) and i['marcador'] == 'compartido' and i['aviso_por_peticion'] and 'cache_llamadas' not in i and 'detector' not in i),
        'K': (EXT, 'NATIVO_LLAMADAS=1', lambda i: es_e(i) and i['marcador'] == 'compartido' and 'cache_llamadas' in i),   # K: E con la cache de llamadas por nombre (opmelt.llamadas)
        'Em': (EXT, 'NATIVO_MARCADOR=si_hace_falta', lambda i: es_e(i) and i['marcador'] == 'del_proceso' and i['aviso_por_peticion']),
        'Ea': (EXT, 'NATIVO_ACTIVA=si_hace_falta', lambda i: es_e(i) and i['marcador'] == 'compartido' and not i['aviso_por_peticion']),
@@ -21,6 +21,7 @@ DEF = {'P': (OPC, '', lambda i: i is None),
 MOTOR = E.get('MOTOR_FPM', '/obra/motor/fpm-rapido')   # el motor ajustado de docker/motor.sh (PGO y LTO), para Pm
 DEF['Pm'] = (OPC, '', lambda i: i is None)   # Pm: PHP 8.5.13 ajustado, sin la extension
 DEF['Eg'] = (f'{EXT} -d opmelt.paginas=2m', '', lambda i: i is not None and i['paginas'] == 'texto=2m opcache=2m' and i['texto_php_bytes_en_2m'] > 0 and DEF['E'][2]({**i, 'paginas': 'texto=4k opcache=normal'}))   # Eg: PHP oficial con la extension y paginas de 2 MB
+DEF['D'] = (f'{EXT} -d opmelt.detecta=/obra/detecta/rota.tsv -d opmelt.detecta_mb=4000', '', lambda i: es_e(i) and i.get('detector') is True)   # D: E con el detector encendido (ext/detecta.c), con sitio de sobra para que no se pare
 DEF['Et'] = (f'{EXT} -d opmelt.paginas=texto', '', lambda i: i is not None and i['paginas'] in ('texto=2m opcache=normal', 'texto=2m opcache=alineada') and i['texto_php_bytes_en_2m'] > 0 and DEF['E'][2]({**i, 'paginas': 'texto=4k opcache=normal'}))   # Et: como Eg, solo el codigo de PHP en paginas de 2 MB
 DEF['Eo'] = (f'{EXT} -d opmelt.paginas=opcache', '', lambda i: i is not None and i['paginas'] == 'texto=4k opcache=2m' and i['opcache_bytes_en_2m'] > 0 and DEF['E'][2]({**i, 'paginas': 'texto=4k opcache=normal'}))   # Eo: como Eg, solo la memoria de opcache en paginas de 2 MB
 FPM = {'Pm': MOTOR}   # el binario de PHP-FPM de cada variante; las demas, el oficial

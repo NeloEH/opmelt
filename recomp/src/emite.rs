@@ -1,16 +1,16 @@
-use crate::lee::{Fun, Lit, Nombres, Op};
+use crate::{lee::{Fun, Lit, Nombres, Op}, registros::{registros, Puras}};
 use std::{collections::{BTreeMap, BTreeSet}, fmt::Write};
 
-pub struct Salida { pub codigo: String, pub tabla: String }
-pub struct Emisor<'a> { pub f: &'a Fun, id: String, num: usize, nom: &'a Nombres, man: &'a BTreeMap<u32, u32>, cuenta: bool, lento: bool }
+pub struct Salida { pub codigo: String, pub tabla: String, pub con_registros: bool, pub tiene_bucles: bool }
+pub struct Emisor<'a> { pub f: &'a Fun, pub id: String, num: usize, nom: &'a Nombres, man: &'a BTreeMap<u32, u32>, cuenta: bool, lento: bool }
 
 #[derive(PartialEq, Clone, Copy)]
-enum Clase { Normal, Llama, Sale }
+pub enum Clase { Normal, Llama, Sale }
 
 impl<'a> Emisor<'a> {
     pub fn nuevo(f: &'a Fun, id: usize, nom: &'a Nombres, man: &'a BTreeMap<u32, u32>, cuenta: bool, lento: bool) -> Self { Emisor { f, id: format!("{:016x}", f.h1 ^ f.h2.rotate_left(17)), num: id, nom, man, cuenta, lento } }
-    fn n(&self, o: &Op) -> &str { self.nom.nom.get(&o.cod).map(|s| s.as_str()).unwrap_or("?") }
-    fn clase(&self, n: &str) -> Clase {
+    pub fn n(&self, o: &Op) -> &str { self.nom.nom.get(&o.cod).map(|s| s.as_str()).unwrap_or("?") }
+    pub fn clase(&self, n: &str) -> Clase {
         match n {
             "DO_FCALL" | "DO_ICALL" | "DO_FCALL_BY_NAME" | "INCLUDE_OR_EVAL" | "FAST_CALL" | "CALLABLE_CONVERT" => Clase::Llama,
             "DO_UCALL" | "RETURN" | "RETURN_BY_REF" | "GENERATOR_RETURN" | "GENERATOR_CREATE" | "YIELD" | "YIELD_FROM" | "FAST_RET" | "THROW" | "EXIT"
@@ -46,10 +46,11 @@ impl<'a> Emisor<'a> {
         e.retain(|x| *x < f.ops.len() && self.n(&f.ops[*x]) != "OP_DATA");
         e
     }
-    pub fn emite(&self) -> Salida {
+    pub fn emite(&self, puras: Option<&Puras>) -> Salida {
+        let reg = if self.cuenta { None } else { puras.and_then(|p| registros(self, p)) };
         let (f, id) = (self.f, &self.id); let ent: Vec<usize> = self.entradas().into_iter().collect();
         let mut c = String::new();
-        let _ = writeln!(c, "/* {} {} */\nFUNCION(F{id})\n{{\n\tconst zend_op *B;", f.nombre.replace("*/", ""), f.sitio.replace("*/", ""));
+        let _ = writeln!(c, "/* {} {} */\nFUNCION(F{id})\n{{\n\tconst zend_op *B;\n{}", f.nombre.replace("*/", ""), f.sitio.replace("*/", ""), reg.as_ref().map_or("", |r| &r.decl));
         // --cuenta: 8 contadores por funcion (ver PASO en rt.h). Las entradas en orden: las primeras, hasta pasar los RECV, son llamadas; las demas, reentradas.
         if self.cuenta {
             let pre = f.ops.iter().take_while(|o| matches!(self.n(o), "RECV" | "RECV_INIT" | "RECV_VARIADIC")).count();
@@ -59,14 +60,15 @@ impl<'a> Emisor<'a> {
         c.push_str("\tif (EXPECTED(e == 0)) ENT(0);\n\tswitch (e) {");
         for (k, n) in ent.iter().enumerate() { let _ = write!(c, " case {k}: ENT({n});"); }
         c.push_str(" default: __builtin_unreachable(); }\n");
-        for i in 0..f.ops.len() { self.op(&mut c, i, &ent); }
+        for i in 0..f.ops.len() { self.op(&mut c, i, &ent, reg.as_ref().map_or(false, |r| r.reentra.contains(&i))); }
+        if let Some(r) = &reg { c.push_str(&r.cola); }
         c.push_str("}\n");
         for k in 0..ent.len() { let _ = writeln!(c, "PUERTA(F{id}, {id}, {k})"); }
         let mut t = String::new();
         let _ = writeln!(t, "static const uint32_t E{id}[] = {{{}}};", ent.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(","));
         for k in 0..ent.len() { let _ = write!(t, "extern char P{id}_{k}[];"); }
         let _ = writeln!(t, "\nstatic void *const D{id}[] = {{{}}};", (0..ent.len()).map(|k| format!("P{id}_{k}")).collect::<Vec<_>>().join(","));
-        Salida { codigo: c, tabla: t }
+        Salida { codigo: c, tabla: t, con_registros: reg.is_some(), tiene_bucles: (0..f.ops.len()).any(|i| self.saltos(i).iter().any(|d| *d <= i)) }
     }
     /// Destinos posibles tras el manejador de Zend; cualquier otro estado vuelve al interprete.
     fn sigue(&self, c: &mut String, i: usize, ent: &[usize]) {
@@ -81,10 +83,12 @@ impl<'a> Emisor<'a> {
         for x in &d { if *x == i + 1 && d.len() == 1 { let _ = write!(c, " SI_SIGUE({x});"); return c.push('\n') } let _ = write!(c, " SALTA_SI({x});"); }
         c.push_str(" return;\n");
     }
-    fn op(&self, c: &mut String, i: usize, ent: &[usize]) {
+    /// Lo que hace la instruccion i, sin su etiqueta.
+    pub fn cuerpo(&self, i: usize) -> String { let mut c = String::new(); self.op(&mut c, i, &[], false); c.split_once("*/ ").map_or(String::new(), |x| x.1.to_string()) }
+    fn op(&self, c: &mut String, i: usize, ent: &[usize], reentra: bool) {
         let o = &self.f.ops[i]; let n = self.n(o);
         if n == "OP_DATA" { return }
-        let _ = write!(c, "L{i}: /* {n} */ ");
+        let _ = write!(c, "L{i}: {}/* {n} */ ", if reentra { format!("goto R{i}; G{i}: ") } else { format!("G{i}: ") });
         let h = self.man[&o.man];
         let ini = c.len();
         if self.cuenta { let _ = write!(c, "CUENTA[{}]++; ", self.num * 8 + 1); }
