@@ -5,6 +5,8 @@
 #include "zend_closures.h"
 #include "zend_exceptions.h"
 #include "zend_observer.h"
+#include "SAPI.h"
+#include <x86intrin.h>
 register zend_execute_data *execute_data __asm__("%r14");
 register const zend_op *opline __asm__("%r15");
 #define X execute_data
@@ -35,6 +37,28 @@ extern OCULTO uint64_t PERF[];
 #endif
 /* Camino lento: al ser una llamada "fria", gcc lo saca del codigo que se ejecuta de seguido. */
 COM __attribute__((cold, noinline)) void r_frio(const zend_op *o, uint32_t h);
+/* --solo-bucles: todo empieza en PHP y cada bucle (o funcion corta) se gana el paso a codigo nativo. En su puerta se mira, vuelta a vuelta, cuanto hace de la anterior. Una vuelta
+   seguida (menos de RITMO ticks del procesador, segun lo larga que sea) suma 1; una suelta, que es entrar desde otro sitio, resta PESO: traer el codigo del bucle a la cache del
+   procesador cuesta mas de lo que ahorran unas pocas vueltas. Al llegar a A_FAVOR se queda en nativo; a -EN_CONTRA, se retira: se le devuelve su manejador de PHP y deja de costar. En la
+   linea de ordenes se retira mucho mas tarde, porque el mismo proceso puede necesitarlo luego. El saldo y el veredicto son de todos los procesos (la extension hace compartidas las
+   paginas de la seccion «juicio»); cada uno apunta lo suyo de cuando en cuando. Si dos escriben a la vez se pierde algo de la cuenta, y da igual. */
+#ifndef PESO
+# define PESO 60
+#endif
+#ifndef A_FAVOR
+# define A_FAVOR 2000
+#endif
+#ifndef EN_CONTRA
+# define EN_CONTRA (web ? 600 : 60000)
+#endif
+#ifndef RITMO   /* n: instrucciones de PHP que hay en el bucle. Unos 2500 ticks son 1 us */
+# define RITMO(n) (2000 + 40 * (n))
+#endif
+typedef struct { uint32_t buenas; uint64_t t; } cuenta_t;
+typedef struct { uint32_t v; int32_t saldo; } juicio_t;   /* v: 0 en estudio, 1 en nativo, 2 retirado */
+#define JUICIO __attribute__((section("juicio")))
+#define JUZGA(j, h, ritmo) if (UNEXPECTED(ju[j].v != 1) && r_juzga(&cu[j], &ju[j], h, ritmo)) return   /* ritmo 0: esta puerta no es el principio del bucle */
+COM __attribute__((cold, noinline)) int r_juzga(cuenta_t *c, juicio_t *j, uint32_t h, uint32_t ritmo);
 #define SI_SIGUE(i) if (UNEXPECTED(opline != B + (i))) return
 #define SI_SIGUE_C(k, i) if (UNEXPECTED(opline != B + (i))) { CUENTA[k]++; return; }
 /* Manejador de Zend llamado desde las rutinas de apoyo (rt.c). Con -DCONTAR (biblioteca --cuenta) se cuenta en nativo_cuenta_rt[0]; con -DPERFIL, en PERF. */
@@ -49,6 +73,11 @@ extern uint64_t nativo_cuenta_rt[];
 #define SALTA_SI(i) if (opline == B + (i)) goto L##i
 /* Puerta: entra el interprete, corre la funcion nativa y sigue donde ella dejo el estado. Delante lleva su funcion y su entrada. */
 #define PUERTA(f, id, k) __asm__(".pushsection puertas,\"ax\",@progbits\n.balign 16\n.quad " #f " - .\n.quad " #k "\n.globl P" #id "_" #k "\n.hidden P" #id "_" #k "\nP" #id "_" #k ":\n\tmovl $" #k ", %edi\n\tcall " #f "\n\tjmp *(%r15)\n.popsection\n");
+
+/* Con OPMELT_ESPIA=1 al generar: cuenta por donde se sale de los registros y lo ensena al terminar (linea del archivo, modo, instruccion y motivo). Solo para buscar mejoras. */
+typedef struct espia_t { uint64_t n; const char *q; uint32_t l, m, i, ya; struct espia_t *sig; } espia_t;
+COM void r_espia(espia_t *e);
+#define ESPIA(l, m, i, q) do { static espia_t e_ = { 0, q, l, m, i }; if (!e_.n++) r_espia(&e_); } while (0)
 
 /* ---- operandos ---- */
 #define V(off) ((zval *) ((char *) execute_data + (uint32_t) (off)))
@@ -120,10 +149,30 @@ typedef struct { const char *p; size_t n; char b[24]; } tro;
 AI void tro_l(tro *t, zend_long l) { char *f = t->b + sizeof(t->b) - 1; t->p = zend_print_long_to_buf(f, l); t->n = f - t->p; }
 AI void tro_c(tro *t, zend_long l) { t->b[0] = (char) l; t->p = t->b; t->n = 1; }
 AI int tro_z(tro *t, const zval *z) { if (EXPECTED(Z_TYPE_P(z) == IS_STRING)) { t->p = Z_STRVAL_P(z); t->n = Z_STRLEN_P(z); return 1; } if (Z_TYPE_P(z) == IS_LONG) { tro_l(t, Z_LVAL_P(z)); return 1; } return 0; }
-COM int r_asig_p(zval *d, const zval *p); COM int r_pega(zval *z, const char *p, size_t n); COM int r_une(zval *r, zval *ta, zval *tb, const tro *a, const tro *b);
+COM int r_pega(zval *z, const char *p, size_t n); COM int r_une(zval *r, zval *ta, zval *tb, const tro *a, const tro *b);
+/* Cambiar un elemento por n, que ya es suyo; en g queda lo que habia. 0: no se puede y no ha cambiado nada. solo: lo de antes tiene que ser simple o un texto. */
+COM int r_mete(zval *z, zend_long k, zval *n, zval *g, int solo); COM int r_mete_s(zval *z, const zval *k, zval *n, zval *g, int solo); COM int r_mete_z(zval *z, const zval *k, zval *n, zval *g, int solo);
+/* Suelta un valor que no es un texto. Puede correr codigo de PHP: un destructor, o el recolector de ciclos si `raiz`. */
+COM void r_tira(zval *g, int raiz);
+COM int r_verdad_z(const zval *p); COM void r_cuerda(zval *r, const tro **t, int n);
+/* Cuanto hay que saltar en un switch segun la tabla que hizo PHP: 0, al default; 1, a la instruccion siguiente, que va caso a caso; -1, que lo haga PHP. que: 0 enteros, 1 textos, 2 match. */
+COM int r_salto(const zval *z, const zval *t, int que);
+/* unset($z[$k]): en g queda lo que habia. Y array_key_exists($k, $z). */
+COM int r_borra(zval *z, const zval *k, zval *g, int solo); COM int r_hay(const zval *z, const zval *k);
+extern OCULTO zval NULO;
+AI void quita(zval *n) { if (Z_REFCOUNTED_P(n)) GC_DELREF(Z_COUNTED_P(n)); }   /* deshace una copia: el original sigue vivo */
+AI int verdad_z(const zval *p) { if (EXPECTED(Z_TYPE_P(p) == IS_LONG)) return Z_LVAL_P(p) != 0; if (Z_TYPE_P(p) <= IS_TRUE && EXPECTED(Z_TYPE_P(p) != IS_UNDEF)) return Z_TYPE_P(p) == IS_TRUE; return r_verdad_z(p); }
+AI int es_txt(const zval *p, const char *k, size_t n) { return Z_TYPE_P(p) == IS_STRING ? Z_STRLEN_P(p) == n && (Z_STRVAL_P(p) == k || !memcmp(Z_STRVAL_P(p), k, n)) : UNEXPECTED(Z_TYPE_P(p) == IS_UNDEF) ? -1 : 0; }
+AI int es_ent(const zval *p, zend_long k) { return Z_TYPE_P(p) == IS_LONG ? Z_LVAL_P(p) == k : UNEXPECTED(Z_TYPE_P(p) == IS_UNDEF) ? -1 : 0; }
+AI int t_menor(opn a, opn b, int igual) { return a.t == UNA && b.t == UNA ? igual ? a.l <= b.l : a.l < b.l : a.t == UNA || b.t == UNA ? -1 : c_menor(a, b, igual); }   /* dos letras se ordenan por su codigo, tambien si son cifras */
+/* Una tabla escrita en el codigo: [$a, $b] o ['x' => $a]. */
+AI zend_array *tabla(uint32_t n, int claves) { zend_array *h = zend_new_array(n); if (claves) zend_hash_real_init_mixed(h); else zend_hash_real_init_packed(h); return h; }
+AI int agrega(HashTable *h, zval *n) { if (EXPECTED(HT_IS_PACKED(h)) && EXPECTED(h->nNumUsed < h->nTableSize) && EXPECTED(h->nNextFreeElement == (zend_long) h->nNumUsed)) { ZVAL_COPY_VALUE(h->arPacked + h->nNumUsed, n); h->nNumUsed++; h->nNumOfElements++; h->nNextFreeElement++; return 1; } return zend_hash_next_index_insert(h, n) != NULL; }
 /* La funcion que PHP encontro al llamar por primera vez es una de las suyas y se llama asi (el nombre corto: ninguna de un espacio de nombres mide lo mismo). */
 AI int es_interna(const zend_function *g, size_t n) { return EXPECTED(g != NULL) && EXPECTED(g->type == ZEND_INTERNAL_FUNCTION) && EXPECTED(ZSTR_LEN(g->common.function_name) == n); }
 AI zval *elem(zval *z, zend_long k) { if (EXPECTED(Z_TYPE_P(z) == IS_ARRAY) && EXPECTED(HT_IS_PACKED(Z_ARRVAL_P(z))) && EXPECTED((zend_ulong) k < Z_ARRVAL_P(z)->nNumUsed)) { zval *q = Z_ARRVAL_P(z)->arPacked + k; return UNEXPECTED(Z_TYPE_P(q) == IS_UNDEF) ? NULL : q; } return r_elem(z, k); }
+/* Igual, solo en una tabla: [$a, $b] = $x. */
+AI zval *elem_l(zval *z, zend_long k) { return EXPECTED(Z_TYPE_P(z) == IS_ARRAY) ? elem(z, k) : NULL; }
 AI int pon(zval *z, zend_long k, zval *v) {
 	if (EXPECTED(Z_TYPE_P(z) == IS_ARRAY)) { HashTable *h = Z_ARRVAL_P(z);
 		if (EXPECTED(HT_IS_PACKED(h)) && EXPECTED((zend_ulong) k < h->nNumUsed) && EXPECTED(GC_REFCOUNT(h) == 1) && EXPECTED(!(GC_FLAGS(h) & (GC_IMMUTABLE | GC_PERSISTENT)))) { zval *q = h->arPacked + k; if (EXPECTED(!Z_REFCOUNTED_P(q)) && EXPECTED(Z_TYPE_P(q) != IS_UNDEF)) { ZVAL_COPY_VALUE(q, v); return 1; } } }

@@ -2,13 +2,28 @@ use crate::{lee::{Fun, Lit, Nombres, Op}, registros::{registros, Puras}};
 use std::{collections::{BTreeMap, BTreeSet}, fmt::Write};
 
 pub struct Salida { pub codigo: String, pub tabla: String, pub con_registros: bool, pub tiene_bucles: bool }
-pub struct Emisor<'a> { pub f: &'a Fun, pub id: String, num: usize, nom: &'a Nombres, man: &'a BTreeMap<u32, u32>, cuenta: bool, lento: bool }
+pub struct Emisor<'a> { pub f: &'a Fun, pub id: String, num: usize, nom: &'a Nombres, man: &'a BTreeMap<u32, u32>, cuenta: bool, lento: bool, pub bucles: Option<Bucles>, pub solo_bucles: bool }
+/// Con --solo-bucles: a la funcion solo se entra por el principio de sus bucles y lo de fuera lo sigue haciendo PHP. `cab`: principio y final de cada bucle; `dentro`: instrucciones que caen en alguno.
+pub struct Bucles { pub cab: Vec<(usize, usize)>, pub dentro: Vec<bool> }
+impl Bucles {
+    pub fn cabeza(&self, i: usize) -> Option<usize> { self.cab.iter().position(|b| b.0 == i) }
+    /// El bucle mas corto que contiene la instruccion.
+    fn de(&self, i: usize) -> Option<usize> { (0..self.cab.len()).filter(|j| self.cab[*j].0 <= i && i <= self.cab[*j].1).min_by_key(|j| self.cab[*j].1 - self.cab[*j].0) }
+}
 
 #[derive(PartialEq, Clone, Copy)]
 pub enum Clase { Normal, Llama, Sale }
 
 impl<'a> Emisor<'a> {
-    pub fn nuevo(f: &'a Fun, id: usize, nom: &'a Nombres, man: &'a BTreeMap<u32, u32>, cuenta: bool, lento: bool) -> Self { Emisor { f, id: format!("{:016x}", f.h1 ^ f.h2.rotate_left(17)), num: id, nom, man, cuenta, lento } }
+    pub fn nuevo(f: &'a Fun, id: usize, nom: &'a Nombres, man: &'a BTreeMap<u32, u32>, cuenta: bool, lento: bool) -> Self { Emisor { f, id: format!("{:016x}", f.h1 ^ f.h2.rotate_left(17)), num: id, nom, man, cuenta, lento, bucles: None, solo_bucles: false } }
+    pub fn limita(&mut self) {
+        self.solo_bucles = true;
+        let n = self.f.ops.len(); let mut fin: BTreeMap<usize, usize> = BTreeMap::new(); let mut dentro = vec![false; n];
+        for i in 0..n { for d in self.saltos(i) { if d <= i { let x = fin.entry(d).or_insert(i); *x = i.max(*x); for y in d..=i { dentro[y] = true } } } }
+        if !fin.is_empty() { self.bucles = Some(Bucles { cab: fin.into_iter().collect(), dentro }) }
+    }
+    /// Quita los bucles que no lo merecen (registros::escoge). Si no queda ninguno, no cambia nada: la funcion entera se descarta despues.
+    pub fn solo(&mut self, v: &[bool]) { if let Some(b) = &mut self.bucles { if b.cab.iter().any(|c| v[c.0]) { b.cab.retain(|c| v[c.0]); for (x, y) in b.dentro.iter_mut().zip(v) { *x &= *y } } } }
     pub fn n(&self, o: &Op) -> &str { self.nom.nom.get(&o.cod).map(|s| s.as_str()).unwrap_or("?") }
     pub fn clase(&self, n: &str) -> Clase {
         match n {
@@ -43,7 +58,7 @@ impl<'a> Emisor<'a> {
             for s in self.saltos(i) { if s <= i || matches!(n, "SWITCH_LONG" | "SWITCH_STRING" | "MATCH") { e.insert(s); } }
         }
         for t in &f.tc { for x in [t[1], t[2]] { if x != 0 { e.insert(x as usize); } } }
-        e.retain(|x| *x < f.ops.len() && self.n(&f.ops[*x]) != "OP_DATA");
+        e.retain(|x| *x < f.ops.len() && self.n(&f.ops[*x]) != "OP_DATA" && self.bucles.as_ref().map_or(true, |b| b.dentro[*x] && b.de(*x).is_some()));   // una puerta en algo que no se ha convertido se llamaria a si misma sin parar
         e
     }
     pub fn emite(&self, puras: Option<&Puras>) -> Salida {
@@ -57,10 +72,22 @@ impl<'a> Emisor<'a> {
             let k = ent.iter().filter(|p| **p <= pre).count();
             let _ = writeln!(c, "\tCUENTA[{b} + (e < {k} ? 0 : 2)]++;", b = self.num * 8);
         }
-        c.push_str("\tif (EXPECTED(e == 0)) ENT(0);\n\tswitch (e) {");
-        for (k, n) in ent.iter().enumerate() { let _ = write!(c, " case {k}: ENT({n});"); }
+        if let Some(b) = &self.bucles {
+            let _ = write!(c, "\tstatic cuenta_t cu[{0}]; static juicio_t ju[{0}] JUICIO;\n\tswitch (e) {{", b.cab.len());
+            for (k, n) in ent.iter().enumerate() { let j = b.cabeza(*n).or_else(|| b.de(*n)).unwrap(); let _ = write!(c, " case {k}: JUZGA({j}, {}, {}); ENT({n});", self.man[&f.ops[*n].man], if b.cabeza(*n).is_some() { format!("RITMO({})", b.cab[j].1 + 1 - b.cab[j].0) } else { "0".into() }); }
+        } else if self.solo_bucles {
+            let ini = f.ops.iter().take_while(|o| matches!(self.n(o), "RECV" | "RECV_INIT")).count();   // por aqui pasa cada llamada, haya recibido los argumentos la que llama o las RECV
+            c.push_str("\tstatic cuenta_t cu[1]; static juicio_t ju[1] JUICIO;\n\tswitch (e) {");
+            for (k, n) in ent.iter().enumerate() { let _ = write!(c, " case {k}: JUZGA(0, {}, {}); ENT({n});", self.man[&f.ops[*n].man], if *n == ini { format!("RITMO({})", f.ops.len()) } else { "0".into() }); }
+        } else {
+            c.push_str("\tif (EXPECTED(e == 0)) ENT(0);\n\tswitch (e) {");
+            for (k, n) in ent.iter().enumerate() { let _ = write!(c, " case {k}: ENT({n});"); }
+        }
         c.push_str(" default: __builtin_unreachable(); }\n");
-        for i in 0..f.ops.len() { self.op(&mut c, i, &ent, reg.as_ref().map_or(false, |r| r.reentra.contains(&i))); }
+        for i in 0..f.ops.len() {
+            if self.bucles.as_ref().map_or(false, |b| !b.dentro[i]) { if self.n(&f.ops[i]) != "OP_DATA" { let _ = writeln!(c, "L{i}: G{i}: opline = B + {i}; return;"); } continue }
+            self.op(&mut c, i, &ent, reg.as_ref().map_or(false, |r| r.reentra.contains(&i)));
+        }
         if let Some(r) = &reg { c.push_str(&r.cola); }
         c.push_str("}\n");
         for k in 0..ent.len() { let _ = writeln!(c, "PUERTA(F{id}, {id}, {k})"); }

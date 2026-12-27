@@ -1,5 +1,35 @@
 # Cambios
 
+## 0.3.1 — 27-12-2026
+Que el código nativo deje de estorbar en páginas corrientes y sirva para más clases de programas.
+
+### Los bucles se ganan el paso a nativo
+- **De dónde salía el 4,5 % de más de la 0.3.0.** Contado con callgrind en la portada de WordPress: las instrucciones subían un 1,3 %, pero los fallos de la caché de código, un 40 %. Se convertía la función entera, con hasta cinco versiones, y se entraba en ella siempre, aunque su bucle diera dos vueltas.
+- **`recomp --solo-bucles`** (nuevo; sin él se convierten funciones enteras, como en la 0.3.0): solo se convierten los bucles y todo empieza en PHP. Cada bucle lleva una cuenta: una vuelta seguida y rápida suma; entrar desde otro sitio resta 60, porque traer su código a la caché del procesador cuesta más de lo que ahorran unas pocas vueltas. A 2000 a favor pasa a nativo; a 600 en contra en un servidor web (60 000 en la consola), recupera su manejador de PHP y deja de costar.
+- El veredicto es de todo el servidor: la extensión pone esos datos en memoria compartida antes de crear los procesos (`opmelt_info()['juicio_compartido']`, en bytes).
+
+### Más cosas en nativo
+- **Filas, textos, tablas y objetos sin volver a PHP** dentro de un bucle: recorrer filas con `foreach`, `[$a, $b] = $fila`, comparar con `null` o con un texto, `??`, `isset`, `empty`, `switch` y `match`, `unset($t[$k])`, `array_key_exists`, `"$a,$b"`, tablas escritas en el código y guardar cualquier valor en variables, tablas y propiedades (`$this->datos[$i] = …`). Los valores se leen donde están, sin copiarlos. Antes, casi todo eso devolvía el bucle a PHP.
+- Lo que no se puede hacer en nativo se hace en PHP **sin abandonar el bucle**.
+- **Se elige bucle a bucle.** Antes un bucle malo dejaba en PHP a los buenos de la misma función. Los que son sobre todo llamadas a otras funciones se dejan.
+- Menos versiones de cada bucle: varias solo si es corto o casi todo cuentas; si no, una que lo admite todo.
+
+### Medido en el VPS
+CPU frente a PHP 8.5 oficial, con márgenes del 95 %. Las reglas se fijaron antes de medir.
+- **Páginas de Drupal y WordPress** (42 rotaciones): 1,003 [1,001-1,005] del gasto de la extensión sola tras 5 visitas y 1,004 [1,002-1,007] tras 60. La 0.3.0 daba 1,047. Cumple la regla (margen superior ≤ 1,01), pero **no las hace más rápidas**.
+- **Programas corrientes** (`examen2.php`: 14 escritos aparte, sin verlos antes de acabar): 0,877 [0,872-0,884] del tiempo de PHP; antes de este trabajo, 0,955 [0,939-0,968]. Mejoran cinco; los otros nueve quedan entre 0,96 y 1,07. **El JIT de PHP sigue siendo más rápido en 12 de los 14.**
+- **Programas con cuentas propias**: 16 programas, 0,245 [0,243-0,246]; `Zend/bench.php`, 0,282 [0,280-0,284]; `micro_bench.php`, 0,263 [0,262-0,265]. Como antes.
+- **Memoria: es lo que empeora.** La biblioteca de Drupal y WordPress ocupa 28,3 MB (21,6 en la 0.3.0) y el servidor usa un 27 % más de memoria (PSS, 22 MB) que con la extensión sola; con la 0.3.0 era un 17 %. El pico de cada petición no cambia.
+- **El primer examen salió mal**: la versión con filas y objetos daba 0,562 donde la anterior daba 0,526, porque se elegían funciones enteras. Por eso ahora se elige bucle a bucle (0,511 [0,506-0,516]) y se escribió un segundo examen.
+
+### Fallos encontrados antes de publicar
+- Una revisión de solo lectura encontró cuatro que las pruebas al azar no habían visto: un cuelgue con dos bucles que se solapan (`continue 2`), una tabla que se guardaba dentro de sí misma (`$this->e['h'][] = $this->e`), otra que se cambiaba a través de una referencia dentro de un `foreach`, y `$a['k'] = $b` siendo `$b` la misma tabla. Corregidos; son pruebas nuevas en `revision.php`. Ninguno estaba en una versión publicada.
+- La primera versión con filas y objetos generaba 329 MB de código para Drupal y WordPress. De ahí los límites de arriba.
+
+### Pruebas
+- Con el juez forzado a sí, a no, a ratos y por defecto: los casos difíciles, 246 programas al azar y, forzado a sí, 136.525 cuentas; todo igual que PHP. Sin memoria perdida entre vueltas; valgrind, sin accesos incorrectos en `valores.php`, `revision.php` y seis programas al azar, y sin más memoria perdida que PHP solo. Las 25 páginas de Drupal y WordPress, iguales en ocho pasadas. La batería oficial de PHP no se ha repetido con esta versión.
+- Nuevos: `valores.php`, `filas.py` (programas al azar con filas, objetos con destructor y referencias), `visitas.sh` (cada bucle acaba donde debe en un servidor web), `tarde.sh`, `ajenos.php` (programas para mejorar), `examen.php` y `examen2.php` (programas apartados), `vps/bucles.sh`, `vps/bucles-resto.sh`, `vps/perfil.sh`, `pruebas/juicio.py`. `OPMELT_ESPIA=1` al generar cuenta por dónde se sale de cada bucle.
+
 ## 0.3.0 — 24-12-2026, completada el 25-12-2026
 El 24 salieron las páginas de 2 MB; el 25 se añadieron, con el mismo número, el código nativo para bucles y el detector. `opmelt_info()['construccion']` distingue una compilación de otra.
 

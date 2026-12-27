@@ -44,11 +44,14 @@ fn main() {
     let mut orden: Vec<usize> = (0..fns.len()).collect();
     if !calor.is_empty() { orden.sort_by(|a, b| calor[&ident(&fns[*b])].total_cmp(&calor[&ident(&fns[*a])])); }
     // Con --solo (las funciones que senala el detector) o con --registros, los bucles van ademas en registros; en una biblioteca grande el codigo de mas costaria mas de lo que ahorra.
-    let emisores: Vec<emite::Emisor> = fns.iter().enumerate().map(|(i, f)| emite::Emisor::nuevo(f, i, &nombres, &man, cuenta, lento)).collect();
-    let reg = !lento && !cuenta && !a.iter().any(|x| x == "--sin-registros") && (valor("--solo").is_some() || a.iter().any(|x| x == "--registros" || x == "--solo-registros"));
+    let mut emisores: Vec<emite::Emisor> = fns.iter().enumerate().map(|(i, f)| emite::Emisor::nuevo(f, i, &nombres, &man, cuenta, lento)).collect();
+    let solo_bucles = a.iter().any(|x| x == "--solo-bucles"); if solo_bucles && (lento || cuenta) { eprintln!("--solo-bucles no va con --cuenta ni con --sin-rapidos"); std::process::exit(2) }
+    let reg = !lento && !cuenta && !a.iter().any(|x| x == "--sin-registros") && (solo_bucles || valor("--solo").is_some() || a.iter().any(|x| x == "--registros" || x == "--solo-registros"));
     let (puras, cod_puras) = if reg { registros::puras(&emisores) } else { Default::default() };
     // En ese caso, lo que tiene bucles y no puede ir en registros no se convierte: el codigo generico no es mas rapido que PHP y a veces es mas lento. `--todas` lo convierte igual; `--solo-registros` deja ademas en PHP lo que no tiene bucles ni cuentas.
-    let estricto = a.iter().any(|x| x == "--solo-registros"); let filtra = reg && !a.iter().any(|x| x == "--todas"); let mut dentro = vec![true; fns.len()]; let de_puras: std::collections::HashSet<&str> = puras.values().map(|p| p.id.trim_end_matches('x')).collect();
+    let estricto = solo_bucles || a.iter().any(|x| x == "--solo-registros"); let filtra = reg && !a.iter().any(|x| x == "--todas"); let mut dentro = vec![true; fns.len()]; let de_puras: std::collections::HashSet<&str> = puras.values().map(|p| p.id.trim_end_matches('x')).collect();
+    // Con --solo-bucles se entra por los bucles, no por la funcion. Las puras no cambian: otras las llaman como funciones de C y se reconocen por su primera instruccion.
+    if solo_bucles { for e in emisores.iter_mut() { if !de_puras.contains(e.id.as_str()) { e.limita(); if reg { if let Some(v) = registros::escoge(e, &puras) { e.solo(&v) } } } } }
     for (k, i) in orden.into_iter().enumerate() { let f = &fns[i];
         let r = emisores[i].emite(if reg { Some(&puras) } else { None }); if filtra && !r.con_registros && (estricto || r.tiene_bucles) && !de_puras.contains(emisores[i].id.as_str()) { dentro[i] = false; continue }
         trozos.entry(if !calor.is_empty() { (k / trozo_n) as u64 } else if bits == 0 { 0 } else { f.h1 >> (64 - bits) }).or_default().push_str(&r.codigo); tabla.push_str(&r.tabla); ops += f.ops.len();
@@ -66,6 +69,8 @@ fn main() {
     t.push_str(&format!("__attribute__((visibility(\"hidden\"))) uint64_t CUENTA[{}];\nuint64_t nativo_cuenta_rt[4];\n", if cuenta { fns.len() * 8 } else { 1 }));
     t.push_str(&format!("nativo_lib nativo_biblioteca = {{ NATIVO_ABI, {}, {}, fns, mi, MAN, {}, PHP_VERSION }};\n", n_fns, n_man, if cuenta { "CUENTA" } else { "NULL" }));
     t.push_str("extern char __start_puertas[], __stop_puertas[];\nvoid *nativo_limites[2] = { __start_puertas, __stop_puertas };\n");
+    // El juicio de los bucles, en paginas propias: la extension las comparte entre todos los procesos (rt.h). Este archivo se enlaza el ultimo, asi que su bloque cierra la seccion.
+    if solo_bucles { t.push_str("extern char __start_juicio[], __stop_juicio[];\nstatic char fin_juicio[4096] __attribute__((used, section(\"juicio\"), aligned(4096)));\nvoid *nativo_juicio[2] = { __start_juicio, __stop_juicio };\n"); }
     fs::write(sal.join("tabla.c"), t).unwrap();
     fs::write(sal.join("nombres.txt"), quedan.iter().enumerate().map(|(i, f)| format!("{i} {} {}\n", f.nombre, f.sitio)).collect::<String>()).unwrap();
     let mut mn: BTreeMap<u32, String> = BTreeMap::new();

@@ -4,13 +4,15 @@ Experimental static recompiler for PHP 8.5. It turns the opcodes of an existing,
 
 **On a Linux VPS, stock PHP-FPM with the 0.3.0 extension and 2 MB memory pages used 2–4% less CPU on WordPress pages and 4–5% less on Drupal, with the same results** (three runs). It needs no change to the application, the PHP binary or the system. A tuned build of the PHP engine, used on its own, saved 4.7% and 6.1%. None of it comes from the native code. 2 MB pages are off by default and cost 5–6 MB more memory per PHP-FPM master. See [Performance](#performance). Do not use it in production.
 
-**Native code pays off in programs with loops of their own.** On the same VPS, 16 small programs (primes, matrices, sorting, text, simulations) took 0.25 [0.250–0.253] of PHP's time on average, and 0.53 [0.524–0.529] of the time with PHP's own JIT. The benchmark PHP's authors ship, `Zend/bench.php`, took 0.28 [0.279–0.284] and 0.78 [0.771–0.783]. Same output in every case. On ordinary web pages it does the opposite: with only the loops and calculations of Drupal and WordPress converted, their pages used 4.5% **more** CPU, so do not use a native library there.
+**Native code pays off in programs with loops of their own.** On the same VPS, 16 small programs (primes, matrices, sorting, text, simulations) took 0.25 [0.243–0.246] of PHP's time on average, and 0.51 [0.510–0.516] of the time with PHP's own JIT. The benchmark PHP's authors ship, `Zend/bench.php`, took 0.28 [0.280–0.284] and 0.79 [0.780–0.796]. In everyday code the gain is modest: 14 programs written separately and not looked at until the end took 0.88 [0.872–0.884] of PHP's time, and PHP's JIT was faster in 12 of them. Same output in every case. **Ordinary web pages gain nothing**: with the loops of Drupal and WordPress converted, their pages used 0.3–0.4% more CPU (4.5% with 0.3.0) and the server 27% more memory, so do not use a native library there.
 
-**New in 0.3.0:** loops are converted with their numbers kept in machine registers; a [detector](#find-the-bottlenecks-of-any-php-site) shows where any PHP site spends its time and which loops are worth converting; 2 MB pages can be limited to OPcache's memory (`opmelt.paginas=opcache`), which keeps most of the saving for half the memory; workers no longer ask for the same pages twice; and the settings no longer add to the memory of each request. Nothing in Opmelt is written for a particular application: Drupal and WordPress are the test sites.
+**New in 0.3.1:** with `--solo-bucles` only loops are converted, everything starts in PHP, and each loop moves to native code only if it proves worth it; rows, strings, arrays and objects are now handled inside native loops, not only numbers.
+
+**New in 0.3.0:** loops are converted with their numbers kept in machine registers; a [detector](#find-the-bottlenecks-of-any-php-site) shows where any PHP site spends its time and which loops are worth converting; 2 MB pages can be limited to OPcache's memory (`opmelt.paginas=opcache`), which keeps most of the saving for half the memory. Nothing in Opmelt is written for a particular application: Drupal and WordPress are the test sites.
 
 ## Timeline
 
-![Timeline of Opmelt. 16 December 2026, 0.1.0: first recompiler, 64,734 functions of Drupal and WordPress converted. 17 December, 0.2.0: tuned PHP engine and 2 MB pages, 5–7% less CPU on a laptop. 21 December, 0.2.5: measured on a Linux VPS, the extension alone has no measurable CPU cost and the native library costs 2–3% more. 22 December, 0.2.6: installer for Ubuntu and Debian. 24 December, 0.3.0: 2 MB pages measured on stock PHP on the VPS, 4–5% less CPU on Drupal and 2–4% less on WordPress. 25 December, 0.3.0: loops as native code take 0.25 of PHP's time on 16 small programs, while web pages used 4.5% more CPU with them; and a bottleneck detector.](imagenes/timeline.svg)
+![Timeline of Opmelt. 16 December 2026, 0.1.0: first recompiler, 64,734 functions of Drupal and WordPress converted. 17 December, 0.2.0: tuned PHP engine and 2 MB pages, 5–7% less CPU on a laptop. 21 December, 0.2.5: measured on a Linux VPS, the extension alone has no measurable CPU cost and the native library costs 2–3% more. 22 December, 0.2.6: installer for Ubuntu and Debian. 24 December, 0.3.0: 2 MB pages measured on stock PHP on the VPS, 4–5% less CPU on Drupal and 2–4% less on WordPress. 25 December, 0.3.0: loops as native code take 0.25 of PHP's time on 16 small programs, while web pages used 4.5% more CPU with them; and a bottleneck detector. 27 December, 0.3.1: each loop earns its native code; web pages used 0.3–0.4% more CPU instead of 4.5%, and 14 everyday programs took 0.88 of PHP's time.](imagenes/timeline.svg)
 
 The figures come from different machines and setups, so they do not add up. Every change is in [CHANGELOG.md](CHANGELOG.md) (in Spanish) and every measurement in [FINDINGS.md](FINDINGS.md).
 
@@ -91,6 +93,8 @@ php detector/informe.php detecta.tsv --candidatas > list.txt
 bash recomp/genera.sh <recorded opcodes> hot.so --solo list.txt
 ```
 
+To convert the loops of a whole program and let each one earn its place while it runs, use `--solo-bucles` instead of `--solo list.txt`.
+
 `pruebas/detecta-nativo.sh program.php` does the whole path in the test container and checks that the output does not change. On a small program made for this test (`pruebas/calculo.php`), it picked 2 functions and the program went from 516 ms to 151 ms on the VPS, with the same output. Drupal and WordPress have no such loops, and the report says that too.
 
 ## Verification
@@ -101,6 +105,8 @@ Full conversion: 64,734 functions and 2.1 million opcodes, with no changes to Dr
 - 25 public URLs: same output as PHP. Values that change on every request, such as form tokens, are normalised before comparing.
 - 32 admin pages: the only differences are random data.
 - Creating, editing and deleting content works on both sites.
+
+Those checks are from earlier versions. For 0.3.1, the output was the same as PHP's in the hand-written difficult cases, 246 random programs, 136,525 edge cases of arithmetic and the 25 URLs. PHP's own tests were not repeated.
 
 ## Performance
 
@@ -123,21 +129,22 @@ Where it comes from:
 - **2 MB pages** (extension, off by default since 0.2.5; `opmelt.paginas=2m` or `NATIVO_PAGINAS=2m` turns them on): OPcache's shared memory and PHP's own code move to huge pages, with no system configuration. On the laptop the saving was too close to the noise to be certain (0.97 [0.92–0.99]). On the Linux VPS (0.3.0) it was clear. With stock PHP-FPM, 2 MB pages alone gave 0.968 [0.965–0.971] on WordPress and 0.948 [0.944–0.952] on Drupal. Two later runs gave 0.981 and 0.965, and 0.958 and 0.957. The PHP peak per request did not change. The PSS of the master and four workers grew by 5–6 MB per server, and the cost does not grow with the number of workers or pools. Measured by parts, the saving comes from OPcache: `opmelt.paginas=opcache` alone gave 0.983 on WordPress and 0.970 on Drupal for half the memory (+2.9 MB), while PHP's code alone gave 0.996. Each separate FPM master pays its own 8 MB copy of the code, so with several masters on one machine use `opcache`. Start-up did not change in any way that matters; the first cold pass after a start is about 4% slower while OPcache moves to 2 MB pages. They stay off by default (see `FINDINGS.md`).
 - **The extension on stock PHP-FPM, default settings** (no 2 MB pages, 0.2.5): in a campaign that rotated the variants between servers, the extension alone showed about 2% CPU overhead per request (1.019 [1.006–1.032]). With 68 native functions no net improvement over stock PHP was detected (0.996 [0.980–1.011]). The cause of the overhead is still open; memory placement is a hypothesis. No effect was detected from two switches that change what the extension sets up in each process. On a quieter Linux VPS (12 vCPU Haswell; overall CPU-per-request intervals of about ±0.3% in the main campaign) the extension alone showed no overhead on that server (0.997 [0.995–1.000]; no effect detected under load with 1-4 workers either), while the 68-function library cost 2-3% more CPU than the extension alone (up to 4% on WordPress): loading that library is not recommended. Stock PHP stays the reference. See `FINDINGS.md` and `vps/LEEME.md`.
 - **Code for one application** (tried, not included): two WordPress functions rewritten by hand in Rust saved 5.1% on WordPress and nothing on Drupal. They were left out because Opmelt is meant for any PHP application. See `FINDINGS.md`.
-- **Native code on pages**: adding the 66 hottest functions on top makes no detectable difference (0.995 [0.97–1.03]: anything from 3% less to 3% more). With 282 functions it used 7% more, and with everything native 14–27% more (measured with an older meter).
+- **Native code on pages**: adding the 66 hottest functions on top makes no detectable difference (0.995 [0.97–1.03]: anything from 3% less to 3% more). With 282 functions it used 7% more, and with everything native 14–27% more (measured with an older meter). With only the loops: 4.5% more in 0.3.0; in 0.3.1, where each loop has to earn it, 0.3% [0.1–0.5%] more after 5 warm-up visits and 0.4% [0.2–0.7%] after 60. The library for both sites takes 28 MB, and the server used 22 MB more memory (PSS).
 
 Why native code does not help here, most likely: the bottleneck is memory, not computation (a hypothesis until hardware counters can be read). The interpreter takes 20–33% of the time and the rest is PHP's C runtime. Native code is many times larger than opcodes, so what it saves in instructions may be lost in instruction-cache misses (also unconfirmed without hardware counters). Inlining short functions was built and tested; it saved nothing on these pages and was removed.
 
 ### Programs with loops
 
-Measured on the VPS (Haswell, one core, 15 alternating runs, all functions of each program converted). Geometric mean of the ratios with its 95% interval; lower is better:
+Measured on the VPS with 0.3.1 (Haswell, one core, 15 alternating runs, `--solo-bucles`). Geometric mean of the ratios with its 95% interval; lower is better:
 
 | | Against PHP | Against PHP's JIT |
 |---|---|---|
-| 16 programs, `pruebas/general/numeros.php` | 0.25 [0.250–0.253] | 0.53 [0.524–0.529] |
-| `Zend/bench.php`, 18 tests | 0.28 [0.279–0.284] | 0.78 [0.771–0.783] |
-| `Zend/micro_bench.php`, 35 tests | 0.27 [0.269–0.271] | 0.92 [0.922–0.927] |
+| 16 programs, `pruebas/general/numeros.php` | 0.25 [0.243–0.246] | 0.51 [0.510–0.516] |
+| `Zend/bench.php`, 18 tests | 0.28 [0.280–0.284] | 0.79 [0.780–0.796] |
+| `Zend/micro_bench.php`, 35 tests | 0.26 [0.262–0.265] | 0.90 [0.894–0.902] |
+| 14 everyday programs, unseen, `pruebas/general/examen2.php` | 0.88 [0.872–0.884] | 1.19 [1.176–1.198] |
 
-No test was slower than PHP beyond the noise. PHP's JIT was faster in 19 of the 69 tests, mostly reading and changing object properties. Creating objects, filling arrays and templates made of PHP's own functions gain little or nothing. The table of every test is in [FINDINGS.md](FINDINGS.md). Each program is converted ahead of time and there is no warm-up. These are small programs that compute; a page that waits for a database gains nothing from this. Run the detector first.
+The last row is the fairest guess for code nobody tuned for: five of the 14 improve (0.53 to 0.82) and the other nine stay between 0.96 and 1.07. In the other three rows PHP's JIT was faster in 21 of the 69 tests, mostly reading and changing object properties, and one test was slower than PHP (creating objects, 1.08). Filling arrays and templates made of PHP's own functions gain little or nothing. More detail in [FINDINGS.md](FINDINGS.md). Each program is converted ahead of time; with `--solo-bucles` a loop runs in PHP for its first 2,000 passes or so. These are small programs that compute; a page that waits for a database gains nothing from this. Run the detector first.
 
 **Unrelated to Opmelt but worth doing on any Drupal site:** generate an optimised Composer class map (`composer dump-autoload --optimize`, or `"optimize-autoloader": true` in `composer.json`). On the test site, stock PHP then used about 6% less CPU on uncached pages (on a Linux VPS: 0.942 [0.939–0.945]; on the login page 10% less). Since 0.2.6 the test site is built that way. See `FINDINGS.md`.
 

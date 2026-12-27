@@ -33,7 +33,7 @@
 #include <x86intrin.h>
 #include <elf.h>
 
-#define OPMELT_VERSION "0.3.0"
+#define OPMELT_VERSION "0.3.1"
 #ifndef OPMELT_CONSTRUCCION
 # define OPMELT_CONSTRUCCION "local"   /* el instalador pone una marca propia para reconocer la construccion recien cargada */
 #endif
@@ -199,7 +199,7 @@ static const nativo_fn *busca(huella h) {
 	}
 	return NULL;
 }
-static void *puertas_ini, *puertas_fin;
+static void *puertas_ini, *puertas_fin; static size_t juicio_n;
 static bool es_puerta(const void *p) { return lib && p >= puertas_ini && p < puertas_fin; }
 static bool ya_enlazado(const zend_op_array *oa) {
 	for (uint32_t i = 0; i < oa->last; i++) if (es_puerta(oa->opcodes[i].handler)) return true;
@@ -455,6 +455,8 @@ static void carga(const char *ruta) {
 	lib_abi = l->abi; if (memchr(l->php, 0, sizeof l->php)) snprintf(lib_php, sizeof lib_php, "%s", l->php);
 	if (l->abi != NATIVO_ABI) { APAGA("biblioteca con contrato %u; esta extension usa el %d", l->abi, NATIVO_ABI); return; }
 	if (!lib_php[0] || strcmp(lib_php, php_version())) { APAGA("biblioteca para otra version de PHP (%s)", lib_php[0] ? lib_php : "?"); return; }
+	void **ju = dlsym(d, "nativo_juicio"); const uintptr_t pg = (uintptr_t) sysconf(_SC_PAGESIZE);
+	if (ju && (!en_lib(&t, ju, 2 * sizeof *ju, PF_R) || ju[1] <= ju[0] || !en_lib(&t, ju[0], (char *) ju[1] - (char *) ju[0], PF_R | PF_W) || (uintptr_t) ju[0] % pg || (uintptr_t) ju[1] % pg)) { APAGA("tablas de la biblioteca no validas: juicio de los bucles"); return; }
 	mal = contrato(&t, l, lim); if (mal) { APAGA("tablas de la biblioteca no validas: %s", mal); return; }
 	for (uint32_t i = 0; i < l->n_man; i++) {
 		zend_op o; memset(&o, 0, sizeof o);
@@ -464,6 +466,9 @@ static void carga(const char *ruta) {
 	}
 	puertas_ini = lim[0]; puertas_fin = lim[1];
 	if (texto_grande) { struct link_map *lm; remapea_lib = true; if (!dlinfo(d, RTLD_DI_LINKMAP, &lm)) dl_iterate_phdr(a_grandes, (void *) lm->l_addr); remapea_lib = false; }
+	/* --solo-bucles: el juicio de cada bucle (rt.h) va en paginas propias. Aqui se cambian por otras compartidas, antes de crear los procesos hijos, para que juzguen entre todos
+	   y uno nuevo no empiece de cero. Si no se puede, cada proceso cuenta lo suyo. Primero se piden y luego se mudan: un mmap fijo que falle a medias dejaria un hueco. */
+	if (ju) { size_t n = (char *) ju[1] - (char *) ju[0]; void *c = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0); if (c != MAP_FAILED) { if (mremap(c, n, n, MREMAP_MAYMOVE | MREMAP_FIXED, ju[0]) == MAP_FAILED) { APAGA("no se pudo compartir el juicio de los bucles"); return; } juicio_n = n; } }
 	lib = l;
 }
 
@@ -529,6 +534,7 @@ PHP_FUNCTION(nativo_info) {
 	if (lib_sha[0]) { add_assoc_string(return_value, "biblioteca_sha256", lib_sha); add_assoc_string(return_value, "biblioteca_php", lib_php); add_assoc_long(return_value, "biblioteca_contrato", lib_abi); }
 	add_assoc_long(return_value, "funciones_en_biblioteca", lib ? lib->n_fn : 0);
 	if (man_max) add_assoc_long(return_value, "indice_manejador_max", man_max);
+	if (lib && juicio_n) add_assoc_long(return_value, "juicio_compartido", (zend_long) juicio_n);
 	if (lib) { add_assoc_string(return_value, "biblioteca", lib_ruta); add_assoc_long(return_value, "biblioteca_fecha", lib_st.st_mtime); add_assoc_long(return_value, "biblioteca_bytes", lib_st.st_size); }
 	add_assoc_long(return_value, "bytes_en_paginas_grandes", en_grandes);
 	add_assoc_long(return_value, "bytes_compartidos_en_paginas_grandes", compartida_en_grandes);

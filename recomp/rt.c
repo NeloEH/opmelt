@@ -3,6 +3,27 @@
 # include "rt.h"
 #endif
 extern OCULTO char __start_puertas[], __stop_puertas[];
+/* En una puerta sin veredicto favorable. 0: adelante en nativo; 1: ya lo ha hecho PHP, o lo hara al volver a leer su manejador. */
+COM int r_juzga(cuenta_t *c, juicio_t *j, u h, u ritmo) {
+	static int fija = -1, web = -1; uint32_t v = __atomic_load_n(&j->v, __ATOMIC_RELAXED);
+	if (!v && ritmo) {
+		uint64_t t = __rdtsc(); bool seguida = t - c->t < ritmo; c->t = t; if (seguida) c->buenas++;
+		if (!seguida || c->buenas >= 200) {
+			if (web < 0) web = strcmp(sapi_module.name, "cli") != 0;
+			int32_t s = j->saldo + (int32_t) c->buenas - (seguida ? 0 : PESO); c->buenas = 0; j->saldo = s;
+			uint32_t n = s >= A_FAVOR ? 1 : s <= -(EN_CONTRA) ? 2 : 0; if (n) { __atomic_compare_exchange_n(&j->v, &v, n, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED); v = __atomic_load_n(&j->v, __ATOMIC_RELAXED); }   /* el primer veredicto vale */
+		}
+	}
+	if (v == 1) return 0;
+	if (v == 2) {
+		if (fija < 0) fija = zend_ini_long("opcache.protect_memory", sizeof("opcache.protect_memory") - 1, 0) != 0;
+		if (!fija) { zend_op o; o.handler = (const void *)(uintptr_t) h; zend_deserialize_opcode_handler(&o); __atomic_store_n((const void **) &opline->handler, o.handler, __ATOMIC_RELAXED); return 1; }
+	}
+	MAN[h](); return 1;   /* en estudio, o con la memoria de opcache en solo lectura */
+}
+static espia_t *espias;
+static __attribute__((destructor)) void ensena(void) { for (espia_t *e = espias; e; e = e->sig) fprintf(stderr, "ESPIA %10lu linea %u modo %u op %u %s\n", e->n, e->l, e->m, e->i, e->q); }
+COM void r_espia(espia_t *e) { e->sig = espias; espias = e; }
 COM void r_frio(const zend_op *o, u h) { opline = o; MAN[h](); }
 
 /* ---- valores ---- */
@@ -287,7 +308,15 @@ COM int r_ccl(zend_class_entry *ce, u c, u r) { void **s = &CACHE(c); if (UNEXPE
 
 /* ---- version en registros ---- */
 OCULTO uint32_t aborta; OCULTO uintptr_t fin_pila;
-COM zval *r_elem(zval *z, zend_long k) { z = DER(z); return Z_TYPE_P(z) == IS_ARRAY ? busca_ent(Z_ARRVAL_P(z), k) : NULL; }
+OCULTO zval NULO = { .u1.type_info = IS_NULL };
+/* El elemento k de una tabla o la letra k de un texto; NULL si no esta. */
+COM zval *r_elem(zval *z, zend_long k) {
+	static zval letra[256]; z = DER(z); if (EXPECTED(Z_TYPE_P(z) == IS_ARRAY)) return busca_ent(Z_ARRVAL_P(z), k);
+	if (Z_TYPE_P(z) != IS_STRING) return NULL; if (k < 0) k += Z_STRLEN_P(z); if (UNEXPECTED((zend_ulong) k >= Z_STRLEN_P(z))) return NULL;
+	uint8_t c = Z_STRVAL_P(z)[k]; ZVAL_CHAR(&letra[c], c); return &letra[c];
+}
+COM int r_verdad_z(const zval *p) { return verdad(p); }
+COM void r_tira(zval *g, int raiz) { zend_refcounted *q = Z_COUNTED_P(g); if (!GC_DELREF(q)) rc_dtor_func(q); else if (raiz) gc_check_possible_root(q); }
 /* z ya sin referencia. Si la tabla es de otros tambien, se copia antes, como hace PHP. */
 COM zval *r_elem_w(zval *z, zend_long k) {
 	if (UNEXPECTED(Z_TYPE_P(z) != IS_ARRAY)) return NULL;
@@ -334,13 +363,50 @@ COM int r_pon_z(zval *z, const zval *k, zval *v) {
 	zend_ulong n = 0; if (Z_TYPE_P(k) == IS_LONG) n = Z_LVAL_P(k); else if (!ZEND_HANDLE_NUMERIC(Z_STR_P(k), n)) return zend_hash_add_new(Z_ARRVAL_P(z), Z_STR_P(k), v) != NULL;
 	return zend_hash_index_add_new(Z_ARRVAL_P(z), n, v) != NULL;
 }
-/* $d = lo que hay en p, que sigue siendo de otro. */
-COM int r_asig_p(zval *d, const zval *p) { if (UNEXPECTED(!soltable(d)) || UNEXPECTED(Z_TYPE_P(p) == IS_UNDEF)) return 0; zval n; ZVAL_COPY(&n, p); suelta(d); ZVAL_COPY_VALUE(d, &n); return 1; }
-/* $z .= texto, cuando el texto de $z es solo suyo: se alarga en su sitio, y si cabe en lo ya reservado no hay que pedir memoria. */
+#define METE(busca1, busca2, nuevo) \
+	if (UNEXPECTED(Z_TYPE_P(z) != IS_ARRAY)) return 0; \
+	HashTable *h = Z_ARRVAL_P(z); zval *e = busca1; if (e && (UNEXPECTED(Z_ISREF_P(e)) || UNEXPECTED(Z_TYPE_P(e) == IS_INDIRECT) || (solo && Z_REFCOUNTED_P(e) && Z_TYPE_P(e) != IS_STRING))) return 0; \
+	if (UNEXPECTED(GC_REFCOUNT(h) != 1)) { SEPARATE_ARRAY(z); h = Z_ARRVAL_P(z); if (e) e = busca2; } \
+	if (e) { ZVAL_COPY_VALUE(g, e); ZVAL_COPY_VALUE(e, n); return 1; } ZVAL_UNDEF(g); return (nuevo) != NULL
+COM int r_mete(zval *z, zend_long k, zval *n, zval *g, int solo) { METE(busca_ent(h, k), busca_ent(h, k), zend_hash_index_add_new(h, k, n)); }
+COM int r_mete_s(zval *z, const zval *k, zval *n, zval *g, int solo) { METE(zend_hash_find_known_hash(h, Z_STR_P(k)), zend_hash_find_known_hash(h, Z_STR_P(k)), zend_hash_add_new(h, Z_STR_P(k), n)); }
+COM int r_mete_z(zval *z, const zval *k, zval *n, zval *g, int solo) {
+	zend_ulong x = 0; int ent = Z_TYPE_P(k) == IS_LONG ? (x = Z_LVAL_P(k), 1) : ZEND_HANDLE_NUMERIC(Z_STR_P(k), x);
+	METE(ent ? busca_ent(h, x) : zend_hash_find(h, Z_STR_P(k)), ent ? busca_ent(h, x) : zend_hash_find(h, Z_STR_P(k)), ent ? zend_hash_index_add_new(h, x, n) : zend_hash_add_new(h, Z_STR_P(k), n));
+}
+COM int r_salto(const zval *z, const zval *t, int que) {
+	ZVAL_DEREF(z); zval *j;
+	if (Z_TYPE_P(z) == IS_LONG && que != 1) j = zend_hash_index_find(Z_ARRVAL_P(t), Z_LVAL_P(z));
+	else if (Z_TYPE_P(z) == IS_STRING && que != 0) j = zend_hash_find(Z_ARRVAL_P(t), Z_STR_P(z));
+	else return Z_TYPE_P(z) == IS_UNDEF ? -1 : que == 2 ? 0 : 1;
+	return j ? (int) Z_LVAL_P(j) : 0;
+}
+#define CLAVE(si_no) zend_ulong x = 0; int ent; if (Z_TYPE_P(k) == IS_LONG) { x = Z_LVAL_P(k); ent = 1; } else if (EXPECTED(Z_TYPE_P(k) == IS_STRING)) ent = ZEND_HANDLE_NUMERIC(Z_STR_P(k), x); else return si_no
+COM int r_borra(zval *z, const zval *k, zval *g, int solo) {
+	if (UNEXPECTED(Z_TYPE_P(z) != IS_ARRAY)) return 0; CLAVE(0);
+	HashTable *h = Z_ARRVAL_P(z); zval *e = ent ? zend_hash_index_find(h, x) : zend_hash_find(h, Z_STR_P(k)); ZVAL_UNDEF(g);
+	if (!e) { SEPARATE_ARRAY(z); return 1; }
+	if (UNEXPECTED(Z_TYPE_P(e) == IS_INDIRECT) || UNEXPECTED(Z_ISREF_P(e)) || (solo && Z_REFCOUNTED_P(e) && Z_TYPE_P(e) != IS_STRING)) return 0;
+	if (UNEXPECTED(GC_REFCOUNT(h) != 1)) { SEPARATE_ARRAY(z); h = Z_ARRVAL_P(z); e = ent ? zend_hash_index_find(h, x) : zend_hash_find(h, Z_STR_P(k)); }
+	ZVAL_COPY_VALUE(g, e); ZVAL_NULL(e); if (ent) zend_hash_index_del(h, x); else zend_hash_del(h, Z_STR_P(k)); return 1;
+}
+COM int r_hay(const zval *z, const zval *k) {
+	ZVAL_DEREF(z); ZVAL_DEREF(k); if (UNEXPECTED(Z_TYPE_P(z) != IS_ARRAY)) return -1; CLAVE(-1);
+	zval *e = ent ? zend_hash_index_find(Z_ARRVAL_P(z), x) : zend_hash_find(Z_ARRVAL_P(z), Z_STR_P(k)); return e ? UNEXPECTED(Z_TYPE_P(e) == IS_INDIRECT) ? -1 : 1 : 0;
+}
+/* "$a,$b": los trozos, juntos de una vez. */
+COM void r_cuerda(zval *r, const tro **t, int n) {
+	size_t l = 0; for (int i = 0; i < n; i++) l += t[i]->n; zend_string *s = zend_string_alloc(l, 0); char *p = ZSTR_VAL(s);
+	for (int i = 0; i < n; i++) { memcpy(p, t[i]->p, t[i]->n); p += t[i]->n; } *p = 0; ZVAL_NEW_STR(r, s);
+}
+/* $z .= texto. Cuando el texto de $z es solo suyo se alarga en su sitio, y si cabe en lo ya reservado no hay que pedir memoria. */
 COM int r_pega(zval *z, const char *p, size_t n) {
-	if (UNEXPECTED(Z_TYPE_INFO_P(z) != IS_STRING_EX)) return 0;
+	if (UNEXPECTED(Z_TYPE_P(z) != IS_STRING)) return 0;
 	zend_string *s = Z_STR_P(z); size_t l = ZSTR_LEN(s);
-	if (UNEXPECTED(GC_REFCOUNT(s) != 1) || UNEXPECTED(p == ZSTR_VAL(s)) || UNEXPECTED(GC_FLAGS(s) & (GC_IMMUTABLE | GC_PERSISTENT)) || UNEXPECTED(n > ZSTR_MAX_LEN - l)) return 0;
+	if (UNEXPECTED(p == ZSTR_VAL(s)) || UNEXPECTED(n > ZSTR_MAX_LEN - l)) return 0;
+	if (UNEXPECTED(!Z_REFCOUNTED_P(z)) || UNEXPECTED(GC_REFCOUNT(s) != 1) || UNEXPECTED(GC_FLAGS(s) & (GC_IMMUTABLE | GC_PERSISTENT))) {   /* de otros tambien, o fijo: uno nuevo */
+		zend_string *d = zend_string_alloc(l + n, 0); memcpy(ZSTR_VAL(d), ZSTR_VAL(s), l); memcpy(ZSTR_VAL(d) + l, p, n); ZSTR_VAL(d)[l + n] = 0; zval_ptr_dtor_str(z); ZVAL_NEW_STR(z, d); return 1;
+	}
 	if (ZEND_MM_ALIGNED_SIZE(_ZSTR_STRUCT_SIZE(l + n)) == ZEND_MM_ALIGNED_SIZE(_ZSTR_STRUCT_SIZE(l))) { ZSTR_LEN(s) = l + n; zend_string_forget_hash_val(s); } else { s = zend_string_extend(s, l + n, 0); Z_STR_P(z) = s; }
 	memcpy(ZSTR_VAL(s) + l, p, n); ZSTR_VAL(s)[l + n] = 0; return 1;
 }
