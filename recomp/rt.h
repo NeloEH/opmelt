@@ -41,7 +41,7 @@ COM __attribute__((cold, noinline)) void r_frio(const zend_op *o, uint32_t h);
    seguida (menos de RITMO ticks del procesador, segun lo larga que sea) suma 1; una suelta, que es entrar desde otro sitio, resta PESO: traer el codigo del bucle a la cache del
    procesador cuesta mas de lo que ahorran unas pocas vueltas. Al llegar a A_FAVOR se queda en nativo; a -EN_CONTRA, se retira: se le devuelve su manejador de PHP y deja de costar. En la
    linea de ordenes se retira mucho mas tarde, porque el mismo proceso puede necesitarlo luego. El saldo y el veredicto son de todos los procesos (la extension hace compartidas las
-   paginas de la seccion «juicio»); cada uno apunta lo suyo de cuando en cuando. Si dos escriben a la vez se pierde algo de la cuenta, y da igual. */
+   paginas de la seccion «juicio»); cada uno apunta lo suyo de cuando en cuando. */
 #ifndef PESO
 # define PESO 60
 #endif
@@ -57,7 +57,7 @@ COM __attribute__((cold, noinline)) void r_frio(const zend_op *o, uint32_t h);
 typedef struct { uint32_t buenas; uint64_t t; } cuenta_t;
 typedef struct { uint32_t v; int32_t saldo; } juicio_t;   /* v: 0 en estudio, 1 en nativo, 2 retirado */
 #define JUICIO __attribute__((section("juicio")))
-#define JUZGA(j, h, ritmo) if (UNEXPECTED(ju[j].v != 1) && r_juzga(&cu[j], &ju[j], h, ritmo)) return   /* ritmo 0: esta puerta no es el principio del bucle */
+#define JUZGA(j, h, ritmo) if (UNEXPECTED(__atomic_load_n(&ju[j].v, __ATOMIC_RELAXED) != 1) && r_juzga(&cu[j], &ju[j], h, ritmo)) return   /* ritmo 0: esta puerta no es el principio del bucle */
 COM __attribute__((cold, noinline)) int r_juzga(cuenta_t *c, juicio_t *j, uint32_t h, uint32_t ritmo);
 #define SI_SIGUE(i) if (UNEXPECTED(opline != B + (i))) return
 #define SI_SIGUE_C(k, i) if (UNEXPECTED(opline != B + (i))) { CUENTA[k]++; return; }

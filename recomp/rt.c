@@ -10,7 +10,7 @@ COM int r_juzga(cuenta_t *c, juicio_t *j, u h, u ritmo) {
 		uint64_t t = __rdtsc(); bool seguida = t - c->t < ritmo; c->t = t; if (seguida) c->buenas++;
 		if (!seguida || c->buenas >= 200) {
 			if (web < 0) web = strcmp(sapi_module.name, "cli") != 0;
-			int32_t s = j->saldo + (int32_t) c->buenas - (seguida ? 0 : PESO); c->buenas = 0; j->saldo = s;
+			int32_t s = __atomic_add_fetch(&j->saldo, (int32_t) c->buenas - (seguida ? 0 : PESO), __ATOMIC_RELAXED); c->buenas = 0;
 			uint32_t n = s >= A_FAVOR ? 1 : s <= -(EN_CONTRA) ? 2 : 0; if (n) { __atomic_compare_exchange_n(&j->v, &v, n, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED); v = __atomic_load_n(&j->v, __ATOMIC_RELAXED); }   /* el primer veredicto vale */
 		}
 	}

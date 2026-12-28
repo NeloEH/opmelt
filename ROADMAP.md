@@ -1,6 +1,6 @@
 # Roadmap
 
-What could still make PHP pages use less CPU, after 0.3.1. Only general work is planned: things that help any PHP application, not code written for WordPress or Drupal. Those two are the test sites. Each item has a ceiling (the share of the work it touches, from profiles and simulation) and a probable gain in measured time. The two are different: in 0.2.x, cutting instructions often saved no time, because the pages wait on memory, not on computation. Gains do not add up. Nothing is kept unless it beats the noise of `pruebas/repite.py` (about ±3%) with results identical to PHP.
+What could still make PHP pages use less CPU, after 0.3.2. Only general work is planned: things that help any PHP application, not code written for WordPress or Drupal. Those two are the test sites. Each item has a ceiling (the share of the work it touches, from profiles and simulation) and a probable gain in measured time. The two are different: in 0.2.x, cutting instructions often saved no time, because the pages wait on memory, not on computation. Gains do not add up. Nothing is kept unless it beats the noise of `pruebas/repite.py` (about ±3%) with results identical to PHP.
 
 ## Where the time goes
 
@@ -22,7 +22,7 @@ Drupal login page, tuned engine, one request (callgrind): 64.6 M instructions.
 | 5 | Avoid compiling the same files again | 1.3% | 0–1% | Not started. |
 | 6 | Per-site caches for array lookups | 11% × coverage | 0–1% | Not started. |
 | 7 | Remember class relationships (`instanceof`) | 1.2% × coverage | 0.1–0.4% | Not started. |
-| 8 | Native code only for hot regions | 21–33%, loose | none | 66 whole functions gave 0.995. In 0.3.0, only the loops and calculations of both sites (793 functions): 4.5% more CPU. Closed as a way to speed up pages; it pays off in programs with loops of their own. In 0.3.1 loops start in PHP and earn native code: 0.3–0.4% more CPU on pages instead of 4.7%, and 12% less time than PHP on everyday programs. |
+| 8 | Native code only for hot regions | 21–33%, loose | none | 66 whole functions gave 0.995. In 0.3.0, only the loops and calculations of both sites (793 functions): 4.5% more CPU. Closed as a way to speed up pages; it pays off in programs with loops of their own. Since 0.3.1 loops start in PHP and earn native code: 0.3–0.5% more CPU on pages instead of 4.5%, and 11–12% less time than PHP on average in 14 everyday programs, five of which give nearly all of it. |
 | 9 | Memory allocator locality | 4–6% | 0–0.7% | Not started. |
 
 ## How far it can go (24 December)
@@ -53,4 +53,7 @@ The detector answers where the time goes in any PHP application. On the two test
 
 1. Run it on PHP applications of other kinds, to learn which bottlenecks repeat. Only what repeats is worth building into Opmelt.
 2. Take what repeats to native code in a general form, inside PHP's own functions (items 2–4 and 9), never by copying code from an application.
-3. In loops: methods that change the properties of their own object, building arrays (`$a[] = …`) and creating objects, which today gain little or nothing.
+3. In loops: methods that change the properties of their own object, building arrays (`$a[] = …`) and creating objects, which today gain little or nothing. For properties, check the object once per loop instead of on every access, which is where PHP's JIT wins.
+4. Let a loop that went back to PHP be judged again later. Today the verdict stands until the server restarts.
+5. Make the native library smaller. It is almost all of the extra memory (22 MB per server on the test sites).
+6. Measure the tuned engine and 2 MB pages together on the VPS.

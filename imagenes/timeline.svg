@@ -1,8 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 1252" width="1200" height="1252" font-family="Segoe UI, Helvetica, Arial, sans-serif" role="img" aria-label="Opmelt timeline, December 2026">
-<rect x="1" y="1" width="1198" height="1250" rx="16" fill="#ffffff" stroke="#d9d9d9" stroke-width="2"/>
-<text x="60" y="78" font-size="40" font-weight="700" fill="#191919">Opmelt: from 0.1.0 to 0.3.1</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 1398" width="1200" height="1398" font-family="Segoe UI, Helvetica, Arial, sans-serif" role="img" aria-label="Opmelt timeline, December 2026">
+<rect x="1" y="1" width="1198" height="1396" rx="16" fill="#ffffff" stroke="#d9d9d9" stroke-width="2"/>
+<text x="60" y="78" font-size="40" font-weight="700" fill="#191919">Opmelt: from 0.1.0 to 0.3.2</text>
 <text x="60" y="116" font-size="21" fill="#666666">December 2026. An experimental extension to run PHP 8.5 with less CPU. Tested on Drupal and WordPress.</text>
-<line x1="250" y1="190" x2="250" y2="1066" stroke="#cfcfcf" stroke-width="2"/>
+<line x1="250" y1="190" x2="250" y2="1212" stroke="#cfcfcf" stroke-width="2"/>
 <circle cx="250" cy="190" r="8" fill="#257de0" stroke="#ffffff" stroke-width="3"/>
 <text x="218" y="198" text-anchor="end" font-size="24" font-weight="700" fill="#191919">16 Dec</text><text x="218" y="226" text-anchor="end" font-size="20" fill="#666666">0.1.0</text>
 <text x="286" y="198" font-size="25" font-weight="700" fill="#191919">First recompiler</text>
@@ -41,11 +41,18 @@
 <text x="286" y="984" font-size="19" fill="#4d4d4d">For programs that compute; web pages used 4.5% more CPU.</text>
 <text x="1140" y="938" text-anchor="end" font-size="42" font-weight="700" fill="#191919">0.25×</text><text x="1140" y="968" text-anchor="end" font-size="18" fill="#666666">the time of PHP on 16</text>
 <text x="1140" y="994" text-anchor="end" font-size="18" fill="#666666">small programs, VPS</text>
-<circle cx="250" cy="1066" r="11" fill="#257de0" stroke="#ffffff" stroke-width="3"/>
+<circle cx="250" cy="1066" r="8" fill="#257de0" stroke="#ffffff" stroke-width="3"/>
 <text x="218" y="1074" text-anchor="end" font-size="24" font-weight="700" fill="#191919">27 Dec</text><text x="218" y="1102" text-anchor="end" font-size="20" fill="#666666">0.3.1</text>
 <text x="286" y="1074" font-size="25" font-weight="700" fill="#191919">Each loop earns its native code</text>
 <text x="286" y="1104" font-size="19" fill="#4d4d4d">Rows, strings and objects too, not only numbers.</text>
 <text x="286" y="1130" font-size="19" fill="#4d4d4d">Web pages: 0.3–0.4% more CPU instead of 4.5%.</text>
 <text x="1140" y="1084" text-anchor="end" font-size="42" font-weight="700" fill="#191919">0.88×</text><text x="1140" y="1114" text-anchor="end" font-size="18" fill="#666666">the time of PHP on 14</text>
 <text x="1140" y="1140" text-anchor="end" font-size="18" fill="#666666">everyday programs, VPS</text>
-<text x="60" y="1224" font-size="17" fill="#666666">Figures come from different machines and setups; they do not add up. github.com/NeloEH/opmelt</text></svg>
+<circle cx="250" cy="1212" r="11" fill="#257de0" stroke="#ffffff" stroke-width="3"/>
+<text x="218" y="1220" text-anchor="end" font-size="24" font-weight="700" fill="#191919">28 Dec</text><text x="218" y="1248" text-anchor="end" font-size="20" fill="#666666">0.3.2</text>
+<text x="286" y="1220" font-size="25" font-weight="700" fill="#191919">Fixes, and PHP's own tests again</text>
+<text x="286" y="1250" font-size="19" fill="#4d4d4d">Native code could give wrong results with references.</text>
+<text x="286" y="1276" font-size="19" fill="#4d4d4d">Libraries built with 0.3.0 or 0.3.1 must be built again.</text>
+<text x="1140" y="1230" text-anchor="end" font-size="42" font-weight="700" fill="#191919">14,535</text><text x="1140" y="1260" text-anchor="end" font-size="18" fill="#666666">PHP tests passed,</text>
+<text x="1140" y="1286" text-anchor="end" font-size="18" fill="#666666">as with plain PHP</text>
+<text x="60" y="1370" font-size="17" fill="#666666">Figures come from different machines and setups; they do not add up. github.com/NeloEH/opmelt</text></svg>

@@ -1,5 +1,36 @@
 # Cambios
 
+## 0.3.2 — 28-12-2026
+Solo arreglos. **Quien haya generado una biblioteca nativa con la 0.3.0 o la 0.3.1 debe volver a generarla con esta**: algunos programas con referencias podían dar un resultado equivocado sin avisar. La extensión sola, sin biblioteca nativa (lo normal), no está afectada.
+
+### Fallos que estaban publicados
+- **Desde la 0.3.0: funciones que devuelven por referencia** (`function &f()`). Si se usaban dentro de un bucle nativo, dos copias de una tabla podían quedarse compartiendo un elemento, y al cambiar una cambiaba la otra. En algunos casos la memoria crecía en cada vuelta.
+- **En la 0.3.1:**
+  - una tabla que se guardaba dentro de sí misma a través de otra referencia a ella (`$a[] = $b[0]`, siendo `$b[0]` la propia `$a`) quedaba mal hecha;
+  - `foreach ($filas as [$x, $y])`, si la fila era una referencia a `$x`, leía el segundo valor de la fila equivocada;
+  - con `isset($a[$i]->x)` o `empty(…)`, el objeto se quedaba retenido: su destructor no se ejecutaba a tiempo y la memoria no se soltaba;
+  - al escribir en una tabla con una clave entera se calculaba una dirección fuera de ella antes de mirar si la clave cabía. No se ha visto que diera un resultado equivocado;
+  - el juicio que comparten los procesos del servidor podía perder cuentas si dos escribían a la vez. No cambia resultados, solo cuándo pasa un bucle a nativo. Y si ese juicio no se podía compartir, la memoria pedida no se devolvía.
+
+### Medido en el VPS
+Frente a PHP 8.5 oficial, con márgenes del 95 %. No se midió a la vez que la 0.3.1, así que las diferencias de un 1 % entre las dos no dicen si es el arreglo o el ruido.
+- **Páginas de Drupal y WordPress** (42 rotaciones, CPU frente a la extensión sola): 1,004 [1,001-1,006] tras 5 visitas y 1,005 [1,003-1,006] tras 60. Cumple la regla (margen superior ≤ 1,01) y sigue sin hacerlas más rápidas.
+- **Programas corrientes** (`examen2.php`, 14): 0,888 [0,880-0,893]; con la 0.3.1, 0,877 [0,872-0,884]. Cinco mejoran mucho (0,54 a 0,83) y uno poco (0,978); **tres van más lentos que PHP** (1,090, 1,070 y 1,023) y en cinco no hay diferencia clara. El JIT de PHP es más rápido en 12.
+- **Programas con cuentas propias**: 16 programas, 0,248 [0,246-0,250]; `Zend/bench.php`, 0,286 [0,284-0,288] de media por prueba y 0,277 [0,274-0,280] el programa entero; `micro_bench.php`, 0,265 [0,264-0,266] y 0,439 [0,435-0,445].
+- **Memoria**: como en la 0.3.1. La biblioteca de las páginas ocupa 28,3 MB y el servidor usa un 26 % más (PSS) que con la extensión sola.
+
+### Pruebas
+- **La batería oficial de PHP, repetida**: 14.535 superadas y 8 que no, las mismas que con PHP solo, con todo convertido (21.523 funciones) y con los bucles siempre en nativo. En 168 de ellas, que encienden el JIT o la caché en archivo, Opmelt se apaga y lo avisa; esa línea se quitó antes de comparar.
+- Los casos difíciles, 426 programas al azar, 136.525 cuentas y las 25 páginas en ocho pasadas: igual que PHP (en las páginas, tras igualar los valores que cambian en cada visita). Valgrind, en `revision.php`, `valores.php` y ocho programas al azar: sin accesos incorrectos y sin más memoria perdida que PHP solo.
+- `revision.php` tiene cinco casos nuevos; los de los fallos que daban resultados equivocados no pasan con el generador de la 0.3.1. `filas.py` y `clases.py` escriben ahora funciones que devuelven por referencia y más casos de referencias, destructores y propiedades. `prueba.sh` compara también el código de salida.
+
+### Correcciones a lo que se dijo de la 0.3.1
+- La media de los 16 programas era 0,245; redondeada a 0,25 quedaba fuera de su propio margen.
+- De los programas corrientes se dijo que nueve quedaban «entre 0,96 y 1,07». Dos de ellos iban claramente más lentos que PHP (1,071 y 1,065).
+- El JIT de PHP ganaba en 20 de las 69 pruebas, no en 21, contando solo aquellas en que todo el margen le da la razón.
+- La regla de memoria escrita antes de medir (no pasar del PSS de la 0.3.0) **no se cumplió**: un 27 % más frente a un 17 %. Además, la 0.3.0 no se volvió a medir en las mismas rotaciones.
+- «Solo se convierten los bucles»: también algunas funciones cortas que solo hacen cuentas, y los bucles de dentro van con el de fuera. El juez estima por lo que se repite cada bucle; no compara velocidades.
+
 ## 0.3.1 — 27-12-2026
 Que el código nativo deje de estorbar en páginas corrientes y sirva para más clases de programas.
 

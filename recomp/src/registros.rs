@@ -73,13 +73,15 @@ impl<'a> Reg<'a> {
             M | A | P | F => {
                 if self.pura.is_some() { return None }
                 if t == CV { self.gnum.borrow_mut().insert(sl(c)); }
-                return Some(self.lee(nom, &Self::sitio(ty, c), self.u(), s));
+                return Some(self.lee(nom, &Self::gasta(t, ty, c), self.u(), s));
             }
         }
         Some(ty)
     }
     /// Donde esta en memoria un operando que no esta en un registro.
     fn sitio(t: Ty, c: i64) -> String { match t { P => format!("p{c}"), F => format!("DER(p{c})"), _ => format!("DER(V({c}))") } }
+    /// Igual, para un numero que se lee y se gasta. Un temporal puede ser una referencia (lo que da una funcion &f()): no pasa por numero, y PHP lo lee y lo suelta.
+    fn gasta(t: u32, ty: Ty, c: i64) -> String { if temp(t) && ty == M { format!("V({c})") } else { Self::sitio(ty, c) } }
     /// Lee un valor de memoria suponiendo su tipo; si no es ese, @F.
     fn lee(&self, nom: &str, q: &str, u: Ty, s: &mut String) -> Ty {
         let _ = match u {
@@ -96,7 +98,7 @@ impl<'a> Reg<'a> {
             if self.pura.is_some() { return None }
             if t == CV { self.gnum.borrow_mut().insert(sl(c)); }
             if nom == "k" { self.usa_k.set(true); }
-            self.lee(nom, &Self::sitio(e[sl(c)].t, c), L, s);
+            self.lee(nom, &Self::gasta(t, e[sl(c)].t, c), L, s);
             return Some(());
         }
         let x = format!("{nom}_o");
@@ -444,7 +446,16 @@ impl<'a> Reg<'a> {
     fn quieto(&self, t: u32, c: i64, e: &Est) -> Option<String> { if t == K || t == 0 { return None } let ty = e[sl(c)].t; if enmem(ty) && !(temp(t) && ty == M) { Some(Self::sitio(ty, c)) } else { None } }
 
     /// La instruccion i en registros, o None.
-    fn nativo(&self, i: usize, e0: &Est) -> Option<Paso> { self.nativo0(i, e0).map(|p| self.o_fuera(i, e0, p)) }
+    fn nativo(&self, i: usize, e0: &Est) -> Option<Paso> { let p = self.nativo0(i, e0)?; self.olvidado(i, &p); Some(self.o_fuera(i, e0, p)) }
+    /// Con OPMELT_DIAG: un temporal que PHP da por gastado tiene que quedar como memoria; si no, al salir de los registros se copiaria y nadie lo soltaria.
+    fn olvidado(&self, i: usize, p: &Paso) {
+        if std::env::var_os("OPMELT_DIAG").is_none() { return }
+        let o = &self.f.ops[i]; let n = self.n(i);
+        let d = self.f.ops.get(i + 1).filter(|_| i + 1 < self.f.ops.len() && self.n(i + 1) == "OP_DATA").unwrap_or(o);
+        for (t, c, sigue) in [(d.t1, d.c1, std::ptr::eq(d, o)), (o.t1, o.c1, matches!(n, "FETCH_LIST_R" | "FE_FETCH_R" | "SWITCH_LONG" | "SWITCH_STRING" | "MATCH" | "CASE" | "CASE_STRICT" | "ROPE_ADD" | "COPY_TMP")), (o.t2, o.c2, n == "FE_FETCH_R")] {
+            if temp(t) && !sigue && !(o.tr & 14 != 0 && o.res as i64 == c) { for s in &p.1 { if matches!(s.e[sl(c)].t, P | W | F) { eprintln!("OLVIDADO {n} {i} temporal {c} en {}", self.e.id); break } } }
+        }
+    }
     fn nativo0(&self, i: usize, e0: &Est) -> Option<Paso> {
         let o = &self.f.ops[i]; let n = self.n(i); let mut e = e0.clone(); let mut c = String::new(); let res = o.tr & 14 != 0; let r = o.res as i64; let mem = self.pura.is_none();
         if i + 1 >= self.f.ops.len() && n != "RETURN" { return None }
@@ -515,7 +526,7 @@ impl<'a> Reg<'a> {
                     if let (C, Lit::Txt(v), true) = (e[sl(c2)].t, &self.f.lits[x as usize], estricto) { if v.len() != 1 { if n != "CASE_STRICT" { self.mata(o, &mut e); } return Some(self.cond(i, o, e, c, if no { "1" } else { "0" })) } }
                 }
                 ta = self.toma("a", o.t1, o.o1, o.c1, &e, &mut c)?; tb = self.toma("b", o.t2, o.o2, o.c2, &e, &mut c)?;
-                if !n.starts_with("CASE") { self.mata(o, &mut e); }
+                if !n.starts_with("CASE") { self.mata(o, &mut e); } else if temp(o.t2) { e[sl(o.c2)] = MEM }
                 let x: String = if estricto {
                     if ta == T || tb == T { let _ = write!(c, "int q = t_ident({}, {}); if (UNEXPECTED(q < 0)) goto @F; ", opn(ta, "a"), opn(tb, "b")); "q".into() }
                     else if ta != tb { "0".into() } else if ta == Z { "1".into() } else { "a == b".into() }
@@ -714,7 +725,7 @@ impl<'a> Reg<'a> {
                 let q = self.recoge(&mut e, r, h, &mut c); c.push_str(&q);
             }
             "ISSET_ISEMPTY_STATIC_PROP" if mem => { let q = self.estatica(i, o, o.ext & !1)?; let _ = write!(c, "{q}if (UNEXPECTED(!q)) goto @S; "); return Some(self.vacio(i, o, e, c)) }
-            "ISSET_ISEMPTY_PROP_OBJ" if o.t2 == K && mem => { let ob = self.objeto(o, &e)?; let _ = write!(c, "zval *q = prop({ob}, {}); if (UNEXPECTED(!q)) goto @S; ", o.ext & !1); return Some(self.vacio(i, o, e, c)) }
+            "ISSET_ISEMPTY_PROP_OBJ" if o.t2 == K && mem => { let ob = self.objeto(o, &e)?; self.mata(o, &mut e); let _ = write!(c, "zval *q = prop({ob}, {}); if (UNEXPECTED(!q)) goto @S; ", o.ext & !1); return Some(self.vacio(i, o, e, c)) }
             "FETCH_STATIC_PROP_W" | "FETCH_STATIC_PROP_RW" if o.ext & 3 != 2 && mem => {
                 if !self.sig_uso_w(r, i)? || self.hay_w(&e, 0) { return None }
                 let q = self.estatica(i, o, o.ext & !3)?; let _ = write!(c, "uint32_t m; {q}if (UNEXPECTED(!(q = estatica_m(q, {}, &m))) || UNEXPECTED(Z_TYPE_P(q) != IS_ARRAY)) goto @S; p{r} = q; ", o.ext & !3); e[sl(r)] = Ra { t: W, l: false };
@@ -731,7 +742,7 @@ impl<'a> Reg<'a> {
             "FETCH_OBJ_W" | "FETCH_OBJ_UNSET" if o.t2 == K && o.ext & 3 != 1 && mem => {
                 if !self.sig_uso_w(r, i)? || self.hay_w(&e, 0) { return None }
                 let ob = self.objeto(o, &e)?;
-                let _ = write!(c, "uint32_t m; zval *q = prop_m({ob}, {}, &m); if (UNEXPECTED(!q) || UNEXPECTED(Z_TYPE_P(q) != IS_ARRAY)) goto @S; p{r} = q; ", o.ext & !3); e[sl(r)] = Ra { t: W, l: false };
+                let _ = write!(c, "uint32_t m; zval *q = prop_m({ob}, {}, &m); if (UNEXPECTED(!q) || UNEXPECTED(Z_TYPE_P(q) != IS_ARRAY)) goto @S; p{r} = q; ", o.ext & !3); self.mata(o, &mut e); e[sl(r)] = Ra { t: W, l: false };
             }
             "ASSIGN_DIM" if !res && self.n(i + 1) == "OP_DATA" && o.t1 != K && mem => {
                 let d = &self.f.ops[i + 1]; let t1 = e[sl(o.c1)].t; let v = o.c1; let k = if o.t2 == 0 { None } else { self.clave(i, o, &e, &mut c) }; let txt = k.is_some(); let su = self.suelta_clave(o, &e, &k);
@@ -746,10 +757,11 @@ impl<'a> Reg<'a> {
                     let pon = if let Some(k) = &k { format!("r_mete_{}(z, {}, &n, &g, {solo})", k.0, k.1) } else if o.t2 == 0 { "(Z_TYPE_INFO(g) = IS_UNDEF, r_anade(z, &n))".into() } else { format!("r_mete(z, k, &n, &g, {solo})") };
                     let _ = write!(c, "X->opline = B + {i}; zval g, *z = {z}; ");
                     // $a[] = $b, siendo $b la misma tabla por otra referencia: PHP escribe en ella y se queda dentro de si misma.
-                    if d.t1 == CV && t1 != W { let _ = write!(c, "if (UNEXPECTED(Z_ISREF_P(V({v}))) && Z_TYPE(n) == IS_ARRAY && Z_TYPE_P(z) == IS_ARRAY && Z_ARR(n) == Z_ARR_P(z)) {{ {des}goto {q}; }} "); }
+                    // Y con $a[] = $b[0] la copia es otro dueno: PHP separa la tabla antes de escribir, y lo que se sabia de ella ya no vale.
+                    if dos && t1 != W { let _ = write!(c, "if (UNEXPECTED(Z_ISREF_P(V({v}))) && Z_TYPE(n) == IS_ARRAY && Z_TYPE_P(z) == IS_ARRAY && Z_ARR(n) == Z_ARR_P(z)) {{ {des}goto {q}; }} "); }
                     let general = format!("if (UNEXPECTED(!{pon})) {{ {des}goto {q}; }} ");
                     if t1 == A && o.t2 == 0 { let _ = write!(c, "if (EXPECTED(cabe(z, n{v}, w{v}))) {{ HashTable *h = Z_ARRVAL_P(z); ZVAL_COPY_VALUE(k{v} + n{v}, &n); w{v} = ++n{v}; h->nNumUsed = n{v}; h->nNumOfElements++; h->nNextFreeElement = n{v}; ZVAL_UNDEF(&g); }} else {{ {general}{} }} ", self.vistas(&e)); }
-                    else if t1 == A && !txt { let _ = write!(c, "zval *q = k{v} + k; if (EXPECTED((zend_ulong) k < w{v}) && EXPECTED(!Z_ISREF_P(q)) && EXPECTED(Z_TYPE_P(q) != IS_UNDEF){}) {{ ZVAL_COPY_VALUE(&g, q); ZVAL_COPY_VALUE(q, &n); }} else {{ {general}{} }} ", if solo != 0 { " && EXPECTED(!Z_REFCOUNTED_P(q))" } else { "" }, self.vistas(&e)); }
+                    else if t1 == A && !txt { let _ = write!(c, "zval *q; if (EXPECTED((zend_ulong) k < w{v}) && (q = k{v} + k, 1) && EXPECTED(!Z_ISREF_P(q)) && EXPECTED(Z_TYPE_P(q) != IS_UNDEF){}) {{ ZVAL_COPY_VALUE(&g, q); ZVAL_COPY_VALUE(q, &n); }} else {{ {general}{} }} ", if solo != 0 { " && EXPECTED(!Z_REFCOUNTED_P(q))" } else { "" }, self.vistas(&e)); }
                     else { let _ = write!(c, "{general}{}", self.vistas(&e)); }
                     let _ = write!(c, "{su}{}{}", self.compartida(dos, &e), if o.t2 == 0 { String::new() } else { self.tira(i, &e, true) });
                     return Some(self.sigue(i + 2, c, e));
@@ -764,7 +776,7 @@ impl<'a> Reg<'a> {
                 match t1 {
                     W | M | A if txt && (t1 == W || o.t1 == CV) => { let _ = write!(c, "zval g; {g} X->opline = B + {i}; if (UNEXPECTED(!r_pon_{}({}, {}, &g))) goto {q}; {su}{}", k.as_ref().unwrap().0, if t1 == W { format!("p{v}") } else { format!("DER(V({v}))") }, k.as_ref().unwrap().1, self.vistas(&e)); if t1 == W { e[sl(v)] = MEM; } }
                     A if o.t1 == CV && o.t2 == 0 => { let _ = write!(c, "zval g; {g} zval *z = DER(V({v})); if (EXPECTED(cabe(z, n{v}, w{v}))) {{ HashTable *h = Z_ARRVAL_P(z); ZVAL_COPY_VALUE(k{v} + n{v}, &g); w{v} = ++n{v}; h->nNumUsed = n{v}; h->nNumOfElements++; h->nNextFreeElement = n{v}; }} else {{ X->opline = B + {i}; if (UNEXPECTED(!r_anade(z, &g))) goto {q}; {} }} ", self.vistas(&e)); }
-                    A if o.t1 == CV => { let _ = write!(c, "zval *q = k{v} + k; if (EXPECTED((zend_ulong) k < w{v}) && EXPECTED(!Z_REFCOUNTED_P(q)) && EXPECTED(Z_TYPE_P(q) != IS_UNDEF)) {{ {w} }} else {{ zval g; {g} X->opline = B + {i}; if (UNEXPECTED(!r_pon(DER(V({v})), k, &g))) goto {q}; {} }} ", self.vistas(&e)); }
+                    A if o.t1 == CV => { let _ = write!(c, "zval *q; if (EXPECTED((zend_ulong) k < w{v}) && (q = k{v} + k, 1) && EXPECTED(!Z_REFCOUNTED_P(q)) && EXPECTED(Z_TYPE_P(q) != IS_UNDEF)) {{ {w} }} else {{ zval g; {g} X->opline = B + {i}; if (UNEXPECTED(!r_pon(DER(V({v})), k, &g))) goto {q}; {} }} ", self.vistas(&e)); }
                     W => { let _ = write!(c, "zval g; {g} X->opline = B + {i}; if (UNEXPECTED(!{})) goto {q}; ", if o.t2 == 0 { format!("r_anade(p{v}, &g)") } else { format!("pon(p{v}, k, &g)") }); e[sl(v)] = MEM; }
                     _ => return None,
                 }
@@ -864,7 +876,10 @@ impl<'a> Reg<'a> {
                 let mut a = e.clone(); if o.t2 == CV && !num { a[sl(v)] = Ra { t: F, l: false } } if res && !kn { let _ = self.en_marco(&mut a, r); }
                 if previo && !num { let _ = write!(c, "if (UNEXPECTED(Z_ISREF_P(d))) goto {q}; {}", self.mira(&a, "d", &q)); }
                 c.push_str("zend_string *ks = NULL; zend_ulong kh; if (EXPECTED(HT_IS_PACKED(h))) { do { if (UNEXPECTED(x >= h->nNumUsed)) goto @0; q = h->arPacked + x++; } while (UNEXPECTED(Z_TYPE_P(q) == IS_UNDEF)); kh = x - 1; } else { Bucket *b; do { if (UNEXPECTED(x >= h->nNumUsed)) goto @0; b = h->arData + x++; } while (UNEXPECTED(Z_TYPE(b->val) == IS_UNDEF)); q = &b->val; ks = b->key; kh = b->h; } ");
-                if num { let u = self.u(); self.lee("a", "DER(q)", u, &mut c); let p = self.pon(&mut e, v, u, "a"); let _ = write!(c, "Z_FE_POS_P(f) = x; {p}"); } else { c.push_str("Z_FE_POS_P(f) = x; "); }
+                if num { let u = self.u(); self.lee("a", "DER(q)", u, &mut c); let p = self.pon(&mut e, v, u, "a"); let _ = write!(c, "Z_FE_POS_P(f) = x; {p}"); } else {
+                    // foreach ($a as [$x, $y]): el temporal se queda con la referencia, no con lo que vale ahora.
+                    if o.t2 != CV { let _ = write!(c, "if (UNEXPECTED(Z_ISREF_P(q))) goto {q}; "); }
+                    c.push_str("Z_FE_POS_P(f) = x; "); }
                 if res { if kn { let p = self.pon(&mut e, r, L, "kh"); c.push_str(&p); } else { let ver = self.en_marco(&mut e, r); let _ = write!(c, "if (ks) ZVAL_STR_COPY(V({r}), ks); else ZVAL_LONG(V({r}), kh); {ver}"); } }
                 if !num {
                     if previo { c.push_str("zval g; ZVAL_COPY_VALUE(&g, d); "); }

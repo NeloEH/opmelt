@@ -5,7 +5,7 @@ R = random.Random(int(sys.argv[1]))
 KEYS=["$i","$i % 3","'x'","'7'","$k","'k' . $i % 2","$i . ''","$j","-1","$k2"]
 def num(d=0):
     c=R.randrange(24 if d<3 else 7)
-    if c<7: return R.choice(["$i","$j","$n","$d","1","2.5","3","-1","$t","0","7"])
+    if c<7: return R.choice(["$i","$j","$n","$d","1","2.5","3","-1","$t","0","7"] if R.random() < .85 else ["$this->rl($i % 3)","$this->re()","self::rn()","self::rg($i % 2)","rf($t)"])
     if c<10: return f"({num(d+1)} {R.choice(['+','-','*'])} {num(d+1)})"
     if c==10: return f"($i % {R.randint(2,5)})"
     if c==11: return f"({arr()}[{key()}] ?? {num(d+1)})"
@@ -52,9 +52,9 @@ def st(d=0):
     return f"$t = $t + {num()};"
 out="""<?php
 set_error_handler(function ($n, $m) { static $c = 0; if ($c++ < 60) echo "[$m]"; return true; }); ini_set('precision', 17); ini_set('serialize_precision', 17);
-const GK = 3; function f1($x) { return $x > 5 ? f1($x - 3) + 1 : $x * 2; } function f2($a, $b) { $s = $a; for ($i = 0; $i < 3; $i++) $s = $s + $b * $i; return $s; }
+const GK = 3; function &rf($v) { $z = $v; return $z; } function f1($x) { return $x > 5 ? f1($x - 3) + 1 : $x * 2; } function f2($a, $b) { $s = $a; for ($i = 0; $i < 3; $i++) $s = $s + $b * $i; return $s; }
 trait T { private static function p1($x) { return $x + 1; } } 
-class P { const K = 5; const T = ['x' => 2, 0 => 1, 1 => 4.5]; public static $n = 1; public static float $f = 1.5; public static ?int $o = null; public static $g = [1, 2, 'x' => 3]; public int $e = 1; public float $d = 0.5; public $x = 1; public $l = [1, 2, 3]; public string $s = 'a'; use T; function p2($a, $b) { return $a - $b; }
+class P { const K = 5; const T = ['x' => 2, 0 => 1, 1 => 4.5]; public static $n = 1; public static float $f = 1.5; public static ?int $o = null; public static $g = [1, 2, 'x' => 3]; public int $e = 1; public float $d = 0.5; public $x = 1; public $l = [1, 2, 3]; public string $s = 'a'; use T; function &rl($i) { return $this->l[$i]; } function &re() { return $this->e; } static function &rn() { return self::$n; } static function &rg($i) { return self::$g[$i]; } function p2($a, $b) { return $a - $b; }
 """
 fs=[]
 for k in range(12):

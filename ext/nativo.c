@@ -33,7 +33,7 @@
 #include <x86intrin.h>
 #include <elf.h>
 
-#define OPMELT_VERSION "0.3.1"
+#define OPMELT_VERSION "0.3.2"
 #ifndef OPMELT_CONSTRUCCION
 # define OPMELT_CONSTRUCCION "local"   /* el instalador pone una marca propia para reconocer la construccion recien cargada */
 #endif
@@ -467,8 +467,8 @@ static void carga(const char *ruta) {
 	puertas_ini = lim[0]; puertas_fin = lim[1];
 	if (texto_grande) { struct link_map *lm; remapea_lib = true; if (!dlinfo(d, RTLD_DI_LINKMAP, &lm)) dl_iterate_phdr(a_grandes, (void *) lm->l_addr); remapea_lib = false; }
 	/* --solo-bucles: el juicio de cada bucle (rt.h) va en paginas propias. Aqui se cambian por otras compartidas, antes de crear los procesos hijos, para que juzguen entre todos
-	   y uno nuevo no empiece de cero. Si no se puede, cada proceso cuenta lo suyo. Primero se piden y luego se mudan: un mmap fijo que falle a medias dejaria un hueco. */
-	if (ju) { size_t n = (char *) ju[1] - (char *) ju[0]; void *c = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0); if (c != MAP_FAILED) { if (mremap(c, n, n, MREMAP_MAYMOVE | MREMAP_FIXED, ju[0]) == MAP_FAILED) { APAGA("no se pudo compartir el juicio de los bucles"); return; } juicio_n = n; } }
+	   y uno nuevo no empiece de cero. Si no hay memoria para ellas, cada proceso cuenta lo suyo; si no se pueden mudar, la biblioteca no se usa. Primero se piden y luego se mudan: un mmap fijo que falle a medias dejaria un hueco. */
+	if (ju) { size_t n = (char *) ju[1] - (char *) ju[0]; void *c = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0); if (c != MAP_FAILED) { if (mremap(c, n, n, MREMAP_MAYMOVE | MREMAP_FIXED, ju[0]) == MAP_FAILED) { munmap(c, n); APAGA("no se pudo compartir el juicio de los bucles"); return; } juicio_n = n; } }
 	lib = l;
 }
 
